@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Slate</string>
+    <string name="widget_mess_desc">Live Hostel Mess Menu — all 4 daily meals</string>
+    <string name="widget_day_order_desc">Today\'s Day Order, upcoming classes &amp; 3-day outlook</string>
+    <string name="widget_dashboard_desc">Slate Bento Portal — Attendance, Subjects &amp; Live Schedule</string>
+    <string name="widget_tasks_desc">Starred &amp; Today Tasks with 1-tap completion</string>
+    <string name="widget_money_desc">UPI, Cash &amp; Total Wallets + To Collect / To Pay</string>
+</resources>

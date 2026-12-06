@@ -1,0 +1,37 @@
+# Android / Gradle build outputs & local configuration
+*.apk
+*.aab
+*.ap_
+*.dex
+app/build/
+build/
+.gradle/
+local.properties
+
+# Keystores & release signing secrets
+*.jks
+*.keystore
+keystore.properties
+
+# IDE / OS junk
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+captures/
+.cxx/
+# Release signing secrets (NEVER commit)
+*.jks
+*.keystore
+keystore.properties
+local.properties
+
+# Build outputs & IDE files
+.gradle/
+build/
+app/build/
+.idea/
+*.iml
+.cxx/
+
+.kotlin/

@@ -1,0 +1,23 @@
+Copyright (c) 2026 Suvith Sajeev Nair. All rights reserved.
+
+Proprietary Software License — Slate (com.suvith.slate)
+
+Notice: All original source code, user interface designs, graphics, icons,
+and documentation in this repository are the proprietary and confidential
+intellectual property of Suvith Sajeev Nair, prepared for private
+distribution and Google Play release.
+
+Restrictions:
+1. No permission is granted to copy, modify, redistribute, publish,
+   sublicense, reverse-engineer, or create derivative works from this
+   repository or its compiled binaries without prior written permission
+   from the copyright holder.
+2. Access to this repository does not grant any express or implied license
+   under any copyright, trademark, or intellectual property right.
+
+Third-Party Open-Source Dependencies:
+This application incorporates third-party open-source libraries (including
+AndroidX, Jetpack Compose, Kotlinx, Room, OkHttp, and Jsoup). All such
+third-party libraries remain licensed solely under their respective
+open-source licenses (such as the Apache License, Version 2.0 and the MIT
+License).

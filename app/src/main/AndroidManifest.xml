@@ -1,0 +1,193 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.SRMAcademia"
+        android:usesCleartextTraffic="false">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.SRMAcademia" />
+
+        <activity-alias
+            android:name=".LauncherDarkAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherLightAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_light"
+            android:roundIcon="@mipmap/ic_launcher_light_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <receiver
+            android:name=".notifications.ClassReminderReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+                <action android:name="${applicationId}.action.PRE_CLASS_1HR" />
+                <action android:name="${applicationId}.action.ONGOING_CLASS_START" />
+                <action android:name="${applicationId}.action.ONGOING_CLASS_END" />
+                <action android:name="${applicationId}.action.ONGOING_CLASS_DISMISS" />
+                <action android:name="${applicationId}.action.REFRESH_CLASS_SCHEDULE" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".notifications.TaskReminderReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="${applicationId}.action.TASK_REMINDER" />
+                <action android:name="${applicationId}.action.TASK_MARK_DONE" />
+                <action android:name="${applicationId}.action.TASK_SNOOZE_1HR" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".notifications.FinancialReminderReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="${applicationId}.action.BILL_REMINDER" />
+                <action android:name="${applicationId}.action.BILL_MARK_PAID" />
+                <action android:name="${applicationId}.action.BILL_SNOOZE_1HR" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".notifications.SlateReminderReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+                <action android:name="${applicationId}.action.SLATE_DEADLINE_TRIGGER" />
+                <action android:name="${applicationId}.action.SLATE_TASK_MARK_DONE" />
+                <action android:name="${applicationId}.action.SLATE_MONEY_MARK_SETTLED" />
+                <action android:name="${applicationId}.action.SLATE_SNOOZE_15MIN" />
+                <action android:name="${applicationId}.action.SLATE_VERIFICATION_ALERT" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".widgets.MessAppWidgetProvider"
+            android:exported="false"
+            android:label="Mess Menu">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/mess_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.DayOrderAppWidgetProvider"
+            android:exported="false"
+            android:label="Today\'s Day Order">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/day_order_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.PortalDashboardAppWidgetProvider"
+            android:exported="false"
+            android:label="Slate Portal Bento">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="${applicationId}.action.WIDGET_REFRESH_PORTAL" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/portal_dashboard_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.TasksAppWidgetProvider"
+            android:exported="false"
+            android:label="Starred &amp; Today Tasks">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="${applicationId}.action.WIDGET_COMPLETE_TASK" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/tasks_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.MoneyAppWidgetProvider"
+            android:exported="false"
+            android:label="Slate Money">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/money_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.SlateWidgetThemeReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.CONFIGURATION_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>
+
+</manifest>

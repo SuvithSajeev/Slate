@@ -1,0 +1,408 @@
+/*
+ * Copyright (c) 2026 Suvith Sajeev Nair
+ * Slate (com.suvith.slate) — Independent Student Productivity App
+ * All rights reserved.
+ */
+package com.srm.academia.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.srm.academia.ui.theme.LocalSrmTokens
+import com.srm.academia.ui.theme.SemanticColors
+
+object OpaqueModalTokens {
+    val DarkSurface = Color(0xFF141418)
+    val LightSurface = Color(0xFFFFFFFF)
+    val DarkBorder = Color(0xFF2A2A32)
+    val LightBorder = Color(0xFFE2E4EC)
+    val DarkFieldFill = Color(0xFF1C1C22)
+    val LightFieldFill = Color(0xFFF3F4F8)
+    val Scrim = Color.Black.copy(alpha = 0.72f)
+    val CornerRadius = 24.dp
+    val FieldCornerRadius = 14.dp
+    val PrimaryActionPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp)
+}
+
+@Composable
+fun OpaqueDialogContainer(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(20.dp),
+    content: @Composable BoxScope.() -> Unit
+) {
+    val tokens = LocalSrmTokens.current
+    val surfaceColor = if (tokens.isDark) OpaqueModalTokens.DarkSurface else OpaqueModalTokens.LightSurface
+    val borderColor = if (tokens.isDark) OpaqueModalTokens.DarkBorder else OpaqueModalTokens.LightBorder
+    val shape = RoundedCornerShape(OpaqueModalTokens.CornerRadius)
+    val backdropInteraction = remember { MutableInteractionSource() }
+    val cardInteraction = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(OpaqueModalTokens.Scrim)
+            .clickable(
+                interactionSource = backdropInteraction,
+                indication = null,
+                onClick = onDismiss
+            )
+            .padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = modifier
+                .shadow(
+                    elevation = 24.dp,
+                    shape = shape,
+                    ambientColor = Color.Black.copy(alpha = 0.50f),
+                    spotColor = Color.Black.copy(alpha = 0.50f)
+                )
+                .clip(shape)
+                .background(surfaceColor)
+                .border(BorderStroke(1.dp, borderColor), shape)
+                .clickable(
+                    interactionSource = cardInteraction,
+                    indication = null,
+                    onClick = {}
+                )
+                .padding(contentPadding),
+            content = content
+        )
+    }
+}
+
+@Composable
+fun GlassCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 22.dp,
+    contentPadding: PaddingValues = PaddingValues(18.dp),
+    hasAmbientGlow: Boolean = false,
+    glowOffsetFactor: Offset = Offset(0.5f, 0.05f),
+    onClick: (() -> Unit)? = null,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val tokens = LocalSrmTokens.current
+    val shape = RoundedCornerShape(cornerRadius)
+    val borderBrush = specularRimBrush()
+
+    Box(
+        modifier = modifier
+            .then(if (onClick != null) Modifier.bouncyPress(enabled = true) else Modifier)
+            .then(
+                if (!tokens.isDark) {
+                    Modifier.shadow(
+                        elevation = 10.dp,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = 0.08f),
+                        spotColor = Color.Black.copy(alpha = 0.06f),
+                        clip = false
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clip(shape)
+            .background(tokens.cardSurface)
+            .then(
+                if (hasAmbientGlow) {
+                    Modifier.drawBehind {
+                        val center = Offset(
+                            x = size.width * glowOffsetFactor.x,
+                            y = size.height * glowOffsetFactor.y
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(tokens.ambientGlow, Color.Transparent),
+                                center = center,
+                                radius = size.maxDimension * 0.72f
+                            ),
+                            center = center,
+                            radius = size.maxDimension * 0.72f
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .border(BorderStroke(1.dp, borderBrush), shape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(contentPadding),
+        content = content
+    )
+}
+
+@Composable
+fun CircleGlassIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
+    iconSize: Dp = 20.dp,
+    highlighted: Boolean = false
+) {
+    val tokens = LocalSrmTokens.current
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .bouncyPress(enabled = true)
+            .size(size),
+        shape = CircleShape,
+        color = if (highlighted) tokens.accent else tokens.cardSurfaceElevated,
+        border = BorderStroke(1.dp, if (highlighted) tokens.accent else tokens.subtleBorder)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (highlighted) tokens.onAccent else tokens.textPrimary,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+    }
+}
+
+enum class PillTone {
+    SAFE,
+    LOW,
+    BORDERLINE,
+    ACCENT,
+    NEUTRAL
+}
+
+@Composable
+fun StatusPill(
+    text: String,
+    tone: PillTone,
+    modifier: Modifier = Modifier,
+    leadingDot: Boolean = false
+) {
+    val tokens = LocalSrmTokens.current
+    val (bg, fg) = when (tone) {
+        PillTone.SAFE -> SemanticColors.SafeGreenBg to (
+            if (tokens.isDark) SemanticColors.SafeGreenText else SemanticColors.SafeGreenTextLight
+        )
+        PillTone.LOW -> SemanticColors.LowRedBg to (
+            if (tokens.isDark) SemanticColors.LowRedText else SemanticColors.LowRedTextLight
+        )
+        PillTone.BORDERLINE -> SemanticColors.BorderlineAmberBg to (
+            if (tokens.isDark) SemanticColors.BorderlineAmberText else SemanticColors.BorderlineAmberTextLight
+        )
+        PillTone.ACCENT -> tokens.accent.copy(alpha = if (tokens.isDark) 0.22f else 0.14f) to tokens.accent
+        PillTone.NEUTRAL -> (
+            if (tokens.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+        ) to tokens.textSecondary
+    }
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leadingDot) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(fg)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+        }
+        Text(
+            text = text,
+            color = fg,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp
+            ),
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Shared Bento electric-gradient hero card (#6D44E5 -> #4823B3 in Royal Violet) matching mockup.
+ */
+@Composable
+fun HeroGradientCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 22.dp,
+    contentPadding: PaddingValues = PaddingValues(18.dp),
+    onClick: (() -> Unit)? = null,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val tokens = LocalSrmTokens.current
+    val shape = RoundedCornerShape(cornerRadius)
+    val rimBrush = if (tokens.isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.34f),
+                Color.White.copy(alpha = 0.08f)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.55f),
+                Color.Black.copy(alpha = 0.08f)
+            )
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .then(if (onClick != null) Modifier.bouncyPress(enabled = true) else Modifier)
+            .then(
+                if (!tokens.isDark) {
+                    Modifier.shadow(
+                        elevation = 14.dp,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = 0.10f),
+                        spotColor = Color.Black.copy(alpha = 0.08f),
+                        clip = false
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clip(shape)
+            .drawBehind {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(tokens.heroGradientStart, tokens.heroGradientEnd),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
+                    )
+                )
+            }
+            .drawWithContent {
+                drawContent()
+                // 1.dp specular top-border light sweep highlight
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = if (tokens.isDark) 0.55f else 0.78f),
+                            Color.Transparent
+                        )
+                    ),
+                    start = Offset(cornerRadius.toPx(), 1.dp.toPx()),
+                    end = Offset((size.width - cornerRadius.toPx()).coerceAtLeast(cornerRadius.toPx()), 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+            .border(BorderStroke(1.dp, rimBrush), shape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(contentPadding),
+        content = content
+    )
+}
+
+/**
+ * Smooth cubic-Bezier purple area sparkline curve matching the Bento cards in the mockups.
+ */
+@Composable
+fun SmoothAreaSparkline(
+    points: List<Float>,
+    modifier: Modifier = Modifier,
+    lineColor: Color? = null
+) {
+    val tokens = LocalSrmTokens.current
+    val strokeColor = lineColor ?: tokens.activePillBg
+    val fillTop = tokens.heroGradientStart.copy(alpha = 0.45f)
+    val safePoints = if (points.size >= 2) points else listOf(0.55f, 0.72f, 0.68f, 0.88f, 0.92f)
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        val minVal = (safePoints.minOrNull() ?: 0f).coerceAtMost(0.4f)
+        val maxVal = (safePoints.maxOrNull() ?: 1f).coerceAtLeast(minVal + 0.1f)
+        val span = (maxVal - minVal).coerceAtLeast(0.05f)
+
+        val coords = safePoints.mapIndexed { idx, v ->
+            val x = (idx.toFloat() / (safePoints.size - 1).coerceAtLeast(1)) * w
+            val norm = ((v - minVal) / span).coerceIn(0f, 1f)
+            val y = h * 0.85f - norm * (h * 0.68f)
+            Offset(x, y)
+        }
+
+        val linePath = Path().apply {
+            moveTo(coords.first().x, coords.first().y)
+            for (i in 0 until coords.size - 1) {
+                val p0 = coords[i]
+                val p1 = coords[i + 1]
+                val cx = (p0.x + p1.x) / 2f
+                cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+            }
+        }
+
+        val fillPath = Path().apply {
+            addPath(linePath)
+            lineTo(coords.last().x, h)
+            lineTo(coords.first().x, h)
+            close()
+        }
+
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(fillTop, Color.Transparent),
+                startY = 0f,
+                endY = h
+            )
+        )
+        drawPath(
+            path = linePath,
+            color = strokeColor,
+            style = Stroke(
+                width = 2.4.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+    }
+}
