@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.Keep
+import com.srm.academia.data.model.AllowanceEntry
 import com.srm.academia.data.model.BillRecurrence
 import com.srm.academia.data.model.BillReminderItem
 import com.srm.academia.data.model.DayMessMenu
@@ -141,13 +142,26 @@ data class SlateTasksStorePayload(
 
 @Keep
 @Serializable
+data class VaultAllowanceDto(
+    val id: String = "",
+    val amount: Double = 0.0,
+    val dateSentMillis: Long = 0L,
+    val paymentMode: String = PaymentMode.UPI.name,
+    val note: String = "Monthly Allowance",
+    val creditedToWallet: Boolean = true,
+    val createdAt: Long = 0L
+)
+
+@Keep
+@Serializable
 data class SlateMoneyStorePayload(
     val expenses: List<VaultExpenseDto> = emptyList(),
     val splits: List<VaultSplitDto> = emptyList(),
     val billReminders: List<VaultBillReminderDto> = emptyList(),
     val upiBalance: Double = 0.0,
     val cashBalance: Double = 0.0,
-    val monthlyBudget: Double? = null
+    val monthlyBudget: Double? = null,
+    val allowances: List<VaultAllowanceDto> = emptyList()
 )
 
 @Keep
@@ -182,6 +196,7 @@ data class SlateUnifiedVaultPayload(
     val upiBalance: Double = 0.0,
     val cashBalance: Double = 0.0,
     val monthlyBudget: Double? = null,
+    val allowances: List<VaultAllowanceDto> = emptyList(),
     val messMenu: List<DayMessMenu> = emptyList(),
     val globalReminderCadence: ReminderCadenceConfig? = null,
     val preClassRemindersEnabled: Boolean? = null,
@@ -285,7 +300,8 @@ object SlateVaultCodec {
         splits: List<SplitItem>,
         billReminders: List<BillReminderItem>,
         wallets: WalletBalances,
-        monthlyBudget: Double?
+        monthlyBudget: Double?,
+        allowances: List<AllowanceEntry> = emptyList()
     ): String = json.encodeToString(
         SlateMoneyStorePayload(
             expenses = expenses.map { it.toDto() },
@@ -293,7 +309,8 @@ object SlateVaultCodec {
             billReminders = billReminders.map { it.toDto() },
             upiBalance = wallets.upiBalance,
             cashBalance = wallets.cashBalance,
-            monthlyBudget = monthlyBudget
+            monthlyBudget = monthlyBudget,
+            allowances = allowances.map { it.toDto() }
         )
     )
 
@@ -491,6 +508,33 @@ object SlateVaultCodec {
             reminderCadenceOverride = reminderCadenceOverride
         )
     }
+
+    fun AllowanceEntry.toDto(): VaultAllowanceDto = VaultAllowanceDto(
+        id = id,
+        amount = amount,
+        dateSentMillis = dateSentMillis,
+        paymentMode = paymentMode.name,
+        note = note,
+        creditedToWallet = creditedToWallet,
+        createdAt = createdAt
+    )
+
+    fun VaultAllowanceDto.toDomain(): AllowanceEntry? {
+        val cleanId = SlateVaultSanitizer.sanitizeText(id, 128)
+        val safeAmount = SlateVaultSanitizer.sanitizeMoneyAmount(amount) ?: return null
+        if (cleanId.isBlank()) return null
+        val pm = runCatching { PaymentMode.valueOf(paymentMode) }.getOrDefault(PaymentMode.UPI)
+        val cleanNote = SlateVaultSanitizer.sanitizeText(note, 160).ifBlank { "Monthly Allowance" }
+        return AllowanceEntry(
+            id = cleanId,
+            amount = safeAmount,
+            dateSentMillis = dateSentMillis.coerceAtLeast(0L),
+            paymentMode = pm,
+            note = cleanNote,
+            creditedToWallet = creditedToWallet,
+            createdAt = createdAt.coerceAtLeast(0L)
+        )
+    }
 }
 
 object SlateVaultStorage {
@@ -553,6 +597,7 @@ object SlateVaultStorage {
                 upiBalance = SlateVaultSanitizer.sanitizeWalletBalance(moneyRepo.walletBalancesFlow.value.upiBalance),
                 cashBalance = SlateVaultSanitizer.sanitizeWalletBalance(moneyRepo.walletBalancesFlow.value.cashBalance),
                 monthlyBudget = moneyRepo.monthlyBudgetFlow.value?.let { SlateVaultSanitizer.sanitizeMoneyAmount(it) },
+                allowances = with(SlateVaultCodec) { moneyRepo.allowancesFlow.value.map { it.toDto() } },
                 messMenu = messMenu,
                 globalReminderCadence = globalCadence,
                 preClassRemindersEnabled = preClassEnabled,
@@ -648,6 +693,7 @@ object SlateVaultStorage {
 
         val hasInternalData = tasksRepo.tasksFlow.value.isNotEmpty() ||
             moneyRepo.expensesFlow.value.isNotEmpty() ||
+            moneyRepo.allowancesFlow.value.isNotEmpty() ||
             moneyRepo.splitsFlow.value.isNotEmpty() ||
             moneyRepo.billRemindersFlow.value.isNotEmpty() ||
             moneyRepo.walletBalancesFlow.value.upiBalance != 0.0 ||

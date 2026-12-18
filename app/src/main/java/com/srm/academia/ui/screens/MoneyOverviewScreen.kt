@@ -5,6 +5,8 @@
  */
 package com.srm.academia.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,16 +32,24 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.srm.academia.data.model.AllowanceEntry
 import com.srm.academia.data.model.BillReminderItem
 import com.srm.academia.data.model.ExpenseItem
 import com.srm.academia.data.model.FinancialReminderType
@@ -68,6 +80,7 @@ import com.srm.academia.ui.components.SlateTopBarActions
 import com.srm.academia.ui.components.StatusPill
 import com.srm.academia.ui.components.bouncyPress
 import com.srm.academia.ui.haptics.SlateHaptics
+import com.srm.academia.ui.theme.KospixCurrencyText
 import com.srm.academia.ui.theme.LocalSrmTokens
 import com.srm.academia.ui.theme.SemanticColors
 import com.srm.academia.ui.theme.ThemePreset
@@ -90,6 +103,8 @@ fun MoneyOverviewScreen(
     onMarkBillPaid: (String) -> Unit,
     onOpenWalletSheet: () -> Unit,
     onOpenBudgetDialog: () -> Unit,
+    onOpenAddAllowance: () -> Unit = {},
+    onDeleteAllowance: (String) -> Unit = {},
     onJumpToSplits: () -> Unit,
     onJumpToLedger: () -> Unit,
     modifier: Modifier = Modifier
@@ -102,6 +117,12 @@ fun MoneyOverviewScreen(
     val monthExpenses = remember(uiState.expenses, currentMonth) {
         uiState.expenses.filter { MoneyFormatters.epochYearMonth(it.timestamp) == currentMonth }
     }
+    val monthAllowances = remember(uiState.allowances, currentMonth) {
+        uiState.allowances
+            .filter { MoneyFormatters.epochYearMonth(it.dateSentMillis) == currentMonth }
+            .sortedWith(compareByDescending<AllowanceEntry> { it.dateSentMillis }.thenByDescending { it.createdAt })
+    }
+    val monthAllowanceTotal = remember(monthAllowances) { monthAllowances.sumOf { it.amount } }
     val monthTotal = remember(monthExpenses) { monthExpenses.sumOf { it.amount } }
     val upiTotal = remember(monthExpenses) {
         monthExpenses.filter { it.paymentMode == PaymentMode.UPI }.sumOf { it.amount }
@@ -128,10 +149,18 @@ fun MoneyOverviewScreen(
             .take(5)
     }
 
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    val dockClearance = com.srm.academia.ui.theme.LocalSlateDockClearance.current
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(
+            start = layout.screenHorizontalPadding,
+            end = layout.screenHorizontalPadding,
+            top = 8.dp,
+            bottom = dockClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(layout.sectionGap)
     ) {
         // Top Header
         item {
@@ -154,254 +183,275 @@ fun MoneyOverviewScreen(
             }
         }
 
-        // Hero Bento Card: Total Available Balance (UPI + Cash) + This Month's Spend & Budget
+        // 3-Up Tonal KPI Strip: Total Balance | Allowance | Monthly Spend
         item {
-            HeroGradientCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(18.dp),
-                onClick = {
-                    SlateHaptics.tick(view)
-                    onOpenWalletSheet()
-                }
-            ) {
-                val heroInkBrush = remember(tokens.heroInkGradientStart, tokens.heroInkGradientEnd) {
-                    Brush.linearGradient(
-                        colors = listOf(tokens.heroInkGradientStart, tokens.heroInkGradientEnd)
-                    )
-                }
-                val budget = uiState.monthlyBudget
-
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+            val balanceTile: @Composable (Modifier) -> Unit = { tileMod ->
+                com.srm.academia.ui.components.BentoTile(
+                    modifier = tileMod,
+                    containerColor = tokens.bentoPrimaryContainer,
+                    contentColor = tokens.onBentoPrimary,
+                    borderColor = tokens.bentoPrimaryBorder,
+                    cornerRadius = layout.bentoSmallRadius,
+                    contentPadding = PaddingValues(layout.bentoTilePadding),
+                    onClick = {
+                        SlateHaptics.tick(view)
+                        onOpenWalletSheet()
+                    }
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "TOTAL AVAILABLE BALANCE",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.7.sp
-                            ),
-                            color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha)
+                            text = "Balance",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = tokens.onBentoPrimary.copy(alpha = 0.74f)
                         )
-                        Box(
-                            modifier = Modifier
-                                .bouncyPress(enabled = true)
-                                .clip(RoundedCornerShape(50))
-                                .background(tokens.heroChipBg)
-                                .border(1.dp, tokens.heroChipBorder, RoundedCornerShape(50))
-                                .clickable {
-                                    SlateHaptics.tick(view)
-                                    onOpenWalletSheet()
-                                }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        KospixCurrencyText(
+                            amountText = MoneyFormatters.formatInr(uiState.totalBalance),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxFontSp = 18f,
+                            minFontSp = 12f,
+                            color = tokens.onBentoPrimary
+                        )
+                        Text(
+                            text = "UPI ${MoneyFormatters.formatInr(uiState.walletBalances.upiBalance)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = tokens.onBentoPrimary.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            val allowanceTile: @Composable (Modifier) -> Unit = { tileMod ->
+                com.srm.academia.ui.components.BentoTile(
+                    modifier = tileMod,
+                    containerColor = tokens.bentoWarmContainer,
+                    contentColor = tokens.onBentoWarm,
+                    borderColor = tokens.bentoWarmBorder,
+                    cornerRadius = layout.bentoSmallRadius,
+                    contentPadding = PaddingValues(layout.bentoTilePadding),
+                    onClick = {
+                        SlateHaptics.tick(view)
+                        onOpenAddAllowance()
+                    }
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Edit Wallets",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.sp
-                                ),
-                                color = tokens.heroChipText
+                                text = "Allowance",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = tokens.onBentoWarm.copy(alpha = 0.74f),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "+",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = tokens.onBentoWarm
                             )
                         }
+                        KospixCurrencyText(
+                            amountText = MoneyFormatters.formatInr(monthAllowanceTotal),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxFontSp = 18f,
+                            minFontSp = 12f,
+                            color = tokens.onBentoWarm
+                        )
+                        Text(
+                            text = if (monthAllowanceTotal > 0.0) {
+                                val rem = (monthAllowanceTotal - monthTotal).coerceAtLeast(0.0)
+                                "Left ${MoneyFormatters.formatInr(rem)}"
+                            } else {
+                                "Tap to log"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = tokens.onBentoWarm.copy(alpha = 0.74f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+                }
+            }
+            val spentTile: @Composable (Modifier) -> Unit = { tileMod ->
+                com.srm.academia.ui.components.BentoTile(
+                    modifier = tileMod,
+                    containerColor = tokens.bentoInfoContainer,
+                    contentColor = tokens.onBentoInfo,
+                    borderColor = tokens.bentoInfoBorder,
+                    cornerRadius = layout.bentoSmallRadius,
+                    contentPadding = PaddingValues(layout.bentoTilePadding),
+                    onClick = onJumpToLedger
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Spent",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = tokens.onBentoInfo.copy(alpha = 0.74f)
+                        )
+                        KospixCurrencyText(
+                            amountText = MoneyFormatters.formatInr(monthTotal),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxFontSp = 18f,
+                            minFontSp = 12f,
+                            color = tokens.onBentoInfo
+                        )
+                        Text(
+                            text = "${monthExpenses.size} entries ›",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = tokens.onBentoInfo.copy(alpha = 0.74f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+            if (layout.allowMultiColumnBento) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(layout.itemGap)
+                ) {
+                    balanceTile(Modifier.weight(1f))
+                    allowanceTile(Modifier.weight(1f))
+                    spentTile(Modifier.weight(1f))
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(layout.itemGap)) {
+                    balanceTile(Modifier.fillMaxWidth())
+                    allowanceTile(Modifier.fillMaxWidth())
+                    spentTile(Modifier.fillMaxWidth())
+                }
+            }
+        }
 
-                    RollingTabularText(
-                        text = MoneyFormatters.formatInr(uiState.totalBalance),
-                        style = MaterialTheme.typography.headlineLarge.copy(
-                            fontSize = 36.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-1.0).sp,
-                            brush = heroInkBrush
-                        ),
-                        color = tokens.heroChipText
-                    )
+        // Monthly Allowance & Wallet / Budget Drawer (compact flat controls)
+        item {
+            MonthlyAllowanceCard(
+                currentMonth = currentMonth,
+                monthAllowances = monthAllowances,
+                monthAllowanceTotal = monthAllowanceTotal,
+                monthSpentTotal = monthTotal,
+                onOpenAddAllowance = onOpenAddAllowance,
+                onDeleteAllowance = onDeleteAllowance
+            )
+        }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // UPI & Cash Balance Inner Bento Pills
+        item {
+            val budget = uiState.monthlyBudget
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = layout.bentoSmallRadius,
+                contentPadding = PaddingValues(layout.cardPadding),
+                onClick = onOpenBudgetDialog
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(tokens.heroChipBg)
-                                .border(1.dp, tokens.heroChipBorder, RoundedCornerShape(14.dp))
-                                .clickable {
-                                    SlateHaptics.tick(view)
-                                    onOpenWalletSheet()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = "UPI",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha)
-                            )
-                            RollingTabularText(
-                                text = MoneyFormatters.formatInr(uiState.walletBalances.upiBalance),
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = tokens.heroChipText
-                            )
-                        }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(tokens.heroChipBg)
-                                .border(1.dp, tokens.heroChipBorder, RoundedCornerShape(14.dp))
-                                .clickable {
-                                    SlateHaptics.tick(view)
-                                    onOpenWalletSheet()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = "Cash",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha)
-                            )
-                            RollingTabularText(
-                                text = MoneyFormatters.formatInr(uiState.walletBalances.cashBalance),
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = tokens.heroChipText
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // This Month's Spend & Ledger Jump Strip
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(tokens.heroChipBg.copy(alpha = 0.65f))
-                            .border(0.5.dp, tokens.heroChipBorder, RoundedCornerShape(12.dp))
-                            .clickable(onClick = onJumpToLedger)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
-                                text = "This Month's Spend",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha)
-                            )
-                            Text(
-                                text = "${MoneyFormatters.formatInr(monthTotal)} • UPI ${MoneyFormatters.formatInr(upiTotal)} | Cash ${MoneyFormatters.formatInr(cashTotal)}",
+                                text = "UPI ${MoneyFormatters.formatInr(uiState.walletBalances.upiBalance)}",
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     fontFeatureSettings = "tnum"
                                 ),
-                                color = tokens.heroChipText,
+                                color = tokens.textPrimary,
+                                modifier = Modifier.clickable { onOpenWalletSheet() }
+                            )
+                            Text(
+                                text = "Cash ${MoneyFormatters.formatInr(uiState.walletBalances.cashBalance)}",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = tokens.textSecondary,
+                                modifier = Modifier.clickable { onOpenWalletSheet() }
+                            )
+                        }
+                        Text(
+                            text = "Edit Wallets",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = tokens.accent,
+                            modifier = Modifier.clickable { onOpenWalletSheet() }
+                        )
+                    }
+                    if (budget != null && budget > 0.0) {
+                        val ratio = (monthTotal / budget).toFloat()
+                        val clampedFill = ratio.coerceIn(0f, 1f)
+                        val remaining = budget - monthTotal
+                        val daysLeft = (currentMonth.lengthOfMonth() - today.dayOfMonth + 1).coerceAtLeast(1)
+                        val dailyAllowance = (remaining / daysLeft).coerceAtLeast(0.0)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Budget ${MoneyFormatters.formatInr(budget)}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = if (remaining >= 0.0) {
+                                    "${(ratio * 100f).roundToInt()}% · ${MoneyFormatters.formatInr(dailyAllowance)}/day"
+                                } else {
+                                    "Over ${MoneyFormatters.formatInr(-remaining)}"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = tokens.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "${monthExpenses.size} entries ›",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = tokens.heroChipText
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Interactive Monthly Budget Bar
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(tokens.heroChipBg)
-                            .border(1.dp, tokens.heroChipBorder, RoundedCornerShape(14.dp))
-                            .clickable(onClick = onOpenBudgetDialog)
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        if (budget != null && budget > 0.0) {
-                            val ratio = (monthTotal / budget).toFloat()
-                            val clampedFill = ratio.coerceIn(0f, 1f)
-                            val remaining = budget - monthTotal
-                            val daysLeft = (currentMonth.lengthOfMonth() - today.dayOfMonth + 1).coerceAtLeast(1)
-                            val dailyAllowance = (remaining / daysLeft).coerceAtLeast(0.0)
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Budget ${MoneyFormatters.formatInr(budget)}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = tokens.heroChipText
-                                )
-                                Text(
-                                    text = if (remaining >= 0.0) {
-                                        "${(ratio * 100f).roundToInt()}% used • ${MoneyFormatters.formatInr(dailyAllowance)}/day left"
-                                    } else {
-                                        "Over budget by ${MoneyFormatters.formatInr(-remaining)}"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(7.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(tokens.inactivePillBg)
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(7.dp)
+                                    .fillMaxWidth(clampedFill)
+                                    .height(6.dp)
                                     .clip(RoundedCornerShape(50))
-                                    .background(tokens.heroChipText.copy(alpha = 0.16f))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(clampedFill)
-                                        .height(7.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(
-                                            when {
-                                                ratio > 1.0f -> SemanticColors.LowRed
-                                                ratio >= 0.85f -> SemanticColors.BorderlineAmber
-                                                else -> tokens.heroChipText
-                                            }
-                                        )
-                                )
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Set Monthly Budget",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = tokens.heroChipText
-                                )
-                                Text(
-                                    text = "Tap to track daily allowance",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha)
-                                )
-                            }
+                                    .background(
+                                        when {
+                                            ratio > 1.0f -> SemanticColors.LowRed
+                                            ratio >= 0.85f -> SemanticColors.BorderlineAmber
+                                            else -> tokens.accent
+                                        }
+                                    )
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Set Monthly Budget",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = "Tap to set daily limit",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
                         }
                     }
                 }
@@ -744,53 +794,38 @@ fun MoneyOverviewScreen(
 
         if (recentActivity.isEmpty()) {
             item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(tokens.inactivePillBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AccountBalanceWallet,
-                                contentDescription = null,
-                                tint = tokens.accent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "No activity logged yet",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = tokens.textPrimary
-                            )
-                            Text(
-                                text = "Tap + Log Expense or + Add Split above to record your first entry offline.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = tokens.textSecondary
-                            )
-                        }
-                    }
-                }
+                com.srm.academia.ui.components.SlateEmptyStateCard(
+                    icon = Icons.Rounded.AccountBalanceWallet,
+                    title = "No activity logged yet",
+                    subtitle = "Tap + Log Expense or + Add Split above to record your first entry offline."
+                )
             }
         } else {
-            items(recentActivity, key = { it.keyId }) { entry ->
-                when (entry) {
-                    is MoneyActivityEntry.ExpenseActivity -> RecentExpenseActivityRow(
-                        item = entry.item,
-                        today = today,
-                        onClick = { onOpenLogExpense(entry.item) }
-                    )
-                    is MoneyActivityEntry.SplitActivity -> RecentSplitActivityRow(
-                        item = entry.item,
-                        today = today,
-                        onClick = { onOpenAddSplit(entry.item) }
-                    )
+            item(key = "recent_activity_group") {
+                com.srm.academia.ui.components.GroupedListContainer {
+                    recentActivity.forEachIndexed { idx, entry ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            when (entry) {
+                                is MoneyActivityEntry.ExpenseActivity -> RecentExpenseActivityRow(
+                                    item = entry.item,
+                                    today = today,
+                                    onClick = { onOpenLogExpense(entry.item) }
+                                )
+                                is MoneyActivityEntry.SplitActivity -> RecentSplitActivityRow(
+                                    item = entry.item,
+                                    today = today,
+                                    onClick = { onOpenAddSplit(entry.item) }
+                                )
+                            }
+                            if (idx < recentActivity.lastIndex) {
+                                androidx.compose.material3.HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = tokens.groupedDivider,
+                                    modifier = Modifier.padding(start = 60.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -815,19 +850,15 @@ private fun RecentExpenseActivityRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(tokens.listPillSurface)
-            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .size(36.dp)
                 .clip(CircleShape)
-                .background(tokens.inactivePillBg)
-                .border(1.dp, tokens.subtleBorder, CircleShape),
+                .background(tokens.inactivePillBg),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -884,19 +915,15 @@ private fun RecentSplitActivityRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(tokens.listPillSurface)
-            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .size(36.dp)
                 .clip(CircleShape)
-                .background(tokens.inactivePillBg)
-                .border(1.dp, tokens.subtleBorder, CircleShape),
+                .background(tokens.inactivePillBg),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -949,5 +976,276 @@ private fun RecentSplitActivityRow(
                 else -> if (tokens.isDark) SemanticColors.LowRedText else SemanticColors.LowRedTextLight
             }
         )
+    }
+}
+
+@Composable
+private fun MonthlyAllowanceCard(
+    currentMonth: YearMonth,
+    monthAllowances: List<AllowanceEntry>,
+    monthAllowanceTotal: Double,
+    monthSpentTotal: Double,
+    onOpenAddAllowance: () -> Unit,
+    onDeleteAllowance: (String) -> Unit
+) {
+    val tokens = LocalSrmTokens.current
+    val view = LocalView.current
+    var expanded by remember { mutableStateOf(false) }
+
+    val latestEntry = monthAllowances.firstOrNull()
+    val dateLine = when {
+        monthAllowances.isEmpty() -> "No allowance logged this month · Tap + to add"
+        monthAllowances.size == 1 && latestEntry != null ->
+            "Sent on ${MoneyFormatters.formatAllowanceDate(latestEntry.dateSentMillis)} · ${latestEntry.paymentMode.displayName}"
+        latestEntry != null ->
+            "Latest: ${MoneyFormatters.formatAllowanceDate(latestEntry.dateSentMillis)} · ${monthAllowances.size} transfers"
+        else -> ""
+    }
+    val remainingAllowance = monthAllowanceTotal - monthSpentTotal
+    val isOverspent = remainingAllowance < -0.005
+
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 22.dp,
+        contentPadding = PaddingValues(16.dp),
+        onClick = {
+            SlateHaptics.tick(view)
+            if (monthAllowances.isEmpty()) {
+                onOpenAddAllowance()
+            } else {
+                expanded = !expanded
+            }
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Monthly Allowance",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = tokens.textPrimary
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = tokens.inactivePillBg,
+                        border = BorderStroke(1.dp, tokens.subtleBorder)
+                    ) {
+                        Text(
+                            text = MoneyFormatters.formatMonthShort(currentMonth),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = tokens.textSecondary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (monthAllowances.isNotEmpty()) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (expanded) "Hide allowance entries" else "View allowance entries",
+                            tint = tokens.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            SlateHaptics.tick(view)
+                            onOpenAddAllowance()
+                        },
+                        shape = CircleShape,
+                        color = tokens.accent.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.55f))
+                    ) {
+                        Box(
+                            modifier = Modifier.size(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Add Allowance",
+                                tint = tokens.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    KospixCurrencyText(
+                        amountText = MoneyFormatters.formatInr(monthAllowanceTotal),
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.5).sp
+                        ),
+                        color = tokens.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = dateLine,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (monthAllowanceTotal > 0.0) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (isOverspent) {
+                            SemanticColors.LowRed.copy(alpha = 0.14f)
+                        } else {
+                            SemanticColors.SafeGreen.copy(alpha = 0.14f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isOverspent) SemanticColors.LowRed.copy(alpha = 0.4f)
+                            else SemanticColors.SafeGreen.copy(alpha = 0.4f)
+                        )
+                    ) {
+                        Text(
+                            text = if (isOverspent) {
+                                "Over ${MoneyFormatters.formatInr(-remainingAllowance)}"
+                            } else {
+                                "Left ${MoneyFormatters.formatInr(remainingAllowance)}"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = if (isOverspent) {
+                                if (tokens.isDark) SemanticColors.LowRedText else SemanticColors.LowRedTextLight
+                            } else {
+                                if (tokens.isDark) SemanticColors.SafeGreenText else SemanticColors.SafeGreenTextLight
+                            },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            if (monthAllowanceTotal > 0.0) {
+                val spentRatio = (monthSpentTotal / monthAllowanceTotal).toFloat().coerceIn(0f, 1f)
+                val remainingRatio = (1f - spentRatio).coerceIn(0f, 1f)
+                val barColor = when {
+                    isOverspent -> SemanticColors.LowRed
+                    remainingRatio <= 0.25f -> SemanticColors.BorderlineAmber
+                    else -> SemanticColors.SafeGreen
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(tokens.inactivePillBg)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(remainingRatio)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(50))
+                                .background(barColor)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isOverspent) {
+                                "Remaining: ₹0 (Overspent by ${MoneyFormatters.formatInr(-remainingAllowance)})"
+                            } else {
+                                "Remaining: ${MoneyFormatters.formatInr(remainingAllowance)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = tokens.textSecondary
+                        )
+                        Text(
+                            text = "Spent: ${MoneyFormatters.formatInr(monthSpentTotal)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = tokens.textMuted
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = expanded && monthAllowances.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    monthAllowances.forEach { entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(tokens.listPillSurface)
+                                .border(1.dp, tokens.subtleBorder, RoundedCornerShape(14.dp))
+                                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.note.ifBlank { "Monthly Allowance" },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = tokens.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${MoneyFormatters.formatAllowanceDate(entry.dateSentMillis)} · ${entry.paymentMode.displayName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textMuted
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = MoneyFormatters.formatInr(entry.amount),
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = tokens.accent
+                                )
+                                IconButton(
+                                    onClick = {
+                                        SlateHaptics.heavy(view)
+                                        onDeleteAllowance(entry.id)
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete allowance entry",
+                                        tint = tokens.textMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

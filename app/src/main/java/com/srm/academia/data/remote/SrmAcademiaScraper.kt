@@ -1,13 +1,15 @@
 /*
- * Copyright (c) 2026 Suvith Sajeev Nair
- * Slate (com.suvith.slate) — Independent Student Productivity App
- * All rights reserved.
+- Copyright (c) 2026 Suvith Sajeev Nair
+- Slate (com.suvith.slate) â€” Independent Student Productivity App
+- All rights reserved.
  */
 package com.srm.academia.data.remote
 
 import android.util.Base64
+import com.srm.academia.data.local.GuardedSilentCookieJar
 import com.srm.academia.data.local.JsonBackupManager
 import com.srm.academia.data.local.PersistentPortalCookieJar
+import com.srm.academia.data.local.PortalBackendMode
 import okhttp3.Cookie
 import com.srm.academia.data.model.AcademiaSnapshot
 import com.srm.academia.data.model.CalendarDayOrder
@@ -60,6 +62,11 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
+
+class ManualCaptchaRequiredException(
+    message: String,
+    val captchaBytes: ByteArray? = null
+) : Exception(message)
 
 sealed interface ScrapeOutcome {
     data class Success(val snapshot: AcademiaSnapshot) : ScrapeOutcome
@@ -120,6 +127,11 @@ private class ReauthTempCookieJar : okhttp3.CookieJar {
     }
 }
 
+data class KeepAlivePingResult(
+    val status: SilentSessionStatus,
+    val sanitizedOutcome: String
+)
+
 data class SilentSyncResult(
     val status: SilentSessionStatus,
     val snapshot: AcademiaSnapshot? = null
@@ -150,9 +162,9 @@ data class CaptchaLoadResult(
 )
 
 /**
- * Pure OkHttp + Jsoup API client targeting SRM's 1st-year Student Portal
- * (https://sp.srmist.edu.in/srmiststudentportal) and optional Custom JSON REST APIs.
- * Credentials and CAPTCHA input are used only in memory for the HTTPS request and never saved to disk.
+- Pure OkHttp + Jsoup API client targeting SRM's 1st-year Student Portal
+- (https://sp.srmist.edu.in/srmiststudentportal) and optional Custom JSON REST APIs.
+- Credentials and CAPTCHA input are used only in memory for the HTTPS request and never saved to disk.
  */
 class SrmAcademiaScraper {
 
@@ -205,9 +217,9 @@ class SrmAcademiaScraper {
     }
 
     /**
-     * Fetches https://sp.srmist.edu.in/srmiststudentportal/students/loginManager/youLogin.jsp
-     * with a persistent JavaNetCookieJar, extracts hidden/CSRF form fields, and downloads
-     * the CAPTCHA image bytes using the same active JSESSIONID cookie.
+- Fetches https://sp.srmist.edu.in/srmiststudentportal/students/loginManager/youLogin.jsp
+- with a persistent JavaNetCookieJar, extracts hidden/CSRF form fields, and downloads
+- the CAPTCHA image bytes using the same active JSESSIONID cookie.
      */
     suspend fun preparePortalLoginSession(reuseExistingCookies: Boolean = false): CaptchaLoadResult =
         withContext(Dispatchers.IO) {
@@ -379,26 +391,35 @@ class SrmAcademiaScraper {
         }
 
     /**
-     * Silently tests the persisted sp.srmist.edu.in JSESSIONID and scrapes fresh data
-     * if still authenticated, without showing any popup. If the portal session expired,
-     * attempts silent re-authentication under a fresh clean cookie jar (when permitted
-     * without CAPTCHA or via Custom JSON API), persists refreshed cookies, and retries once.
-     * Network errors, timeouts, 5xx, and parse errors NEVER trigger logout or wipe cookies.
+- Silently tests the persisted sp.srmist.edu.in JSESSIONID and scrapes fresh data
+- if still authenticated, without showing any popup. If the portal session expired,
+- attempts silent re-authentication under a fresh clean cookie jar (when permitted
+- without CAPTCHA or via Custom JSON API), persists refreshed cookies, and retries once.
+- Network errors, timeouts, 5xx, and parse errors NEVER trigger logout or wipe cookies.
      */
     suspend fun trySilentSessionSync(
         cookieJar: PersistentPortalCookieJar,
         fallbackUserId: String,
         savedCredentials: Pair<String, String>? = null,
-        customApiBaseUrl: String = ""
+        customApiBaseUrl: String = "",
+        backendMode: PortalBackendMode = PortalBackendMode.ACADEMIA
     ): SilentSyncResult = withContext(Dispatchers.IO) {
         val hasCreds = !savedCredentials?.first.isNullOrBlank() && !savedCredentials?.second.isNullOrEmpty()
         val hasCookies = cookieJar.hasSavedSession()
-        if (!hasCookies && !(customApiBaseUrl.isNotBlank() && hasCreds)) {
+        if (!hasCookies && !hasCreds) {
             return@withContext SilentSyncResult(SilentSessionStatus.NO_SAVED_SESSION)
         }
 
         val silentClient = buildSilentClient(cookieJar)
-        if (hasCookies) {
+        if (hasCookies && backendMode != PortalBackendMode.STUDENT_PORTAL) {
+            val zohoSnapshot = runCatching {
+                ZohoAcademiaScraper(cookieJar, silentClient).tryScrapeSilent()
+            }.getOrNull()
+            if (zohoSnapshot != null) {
+                return@withContext SilentSyncResult(SilentSessionStatus.SYNCED, zohoSnapshot)
+            }
+        }
+        if (hasCookies && backendMode != PortalBackendMode.ACADEMIA) {
             when (val primary = performSilentPortalFetch(silentClient, fallbackUserId)) {
                 is SyncAttemptOutcome.Synced ->
                     return@withContext SilentSyncResult(SilentSessionStatus.SYNCED, primary.snapshot)
@@ -432,6 +453,48 @@ class SrmAcademiaScraper {
             return@withContext SilentSyncResult(SilentSessionStatus.EXPIRED)
         }
 
+        if (backendMode != PortalBackendMode.STUDENT_PORTAL) {
+            var accountNotFoundOnZoho = false
+            val zohoOutcome = try {
+                ZohoAcademiaScraper(cookieJar, silentClient)
+                    .loginAndScrape(savedCredentials!!.first, savedCredentials.second)
+            } catch (_: ZohoChallengeRequiredException) {
+                return@withContext SilentSyncResult(SilentSessionStatus.EXPIRED)
+            }
+            when (zohoOutcome) {
+                is ScrapeOutcome.Success ->
+                    return@withContext SilentSyncResult(SilentSessionStatus.SYNCED, zohoOutcome.snapshot)
+                is ScrapeOutcome.Failure -> {
+                    val msg = zohoOutcome.message
+                    if (msg.contains("Account not found", ignoreCase = true) ||
+                        msg.contains("not available", ignoreCase = true)
+                    ) {
+                        accountNotFoundOnZoho = true
+                    } else if (msg.contains("Incorrect password", ignoreCase = true)) {
+                        return@withContext SilentSyncResult(SilentSessionStatus.INVALID_CREDENTIALS)
+                    } else if (backendMode == PortalBackendMode.ACADEMIA) {
+                        return@withContext SilentSyncResult(SilentSessionStatus.NETWORK_UNAVAILABLE)
+                    }
+                }
+            }
+            if (backendMode == PortalBackendMode.ACADEMIA && !accountNotFoundOnZoho) {
+                return@withContext SilentSyncResult(SilentSessionStatus.EXPIRED)
+            }
+        }
+
+        val ocrOutcome = try {
+            syncWithStudentPortalAutoOcr(
+                registerOrNetId = savedCredentials!!.first.substringBefore('@'),
+                password = savedCredentials.second,
+                persistToCookieJar = cookieJar
+            )
+        } catch (_: ManualCaptchaRequiredException) {
+            null
+        }
+        if (ocrOutcome is ScrapeOutcome.Success) {
+            return@withContext SilentSyncResult(SilentSessionStatus.SYNCED, ocrOutcome.snapshot)
+        }
+
         val reauthResult = attemptSilentPortalReLogin(
             targetCookieJar = cookieJar,
             netId = savedCredentials!!.first,
@@ -441,7 +504,7 @@ class SrmAcademiaScraper {
             return@withContext reauthResult
         }
 
-        // Refreshed cookies persisted — retry the portal fetch ONCE
+        // Refreshed cookies persisted â€” retry the portal fetch ONCE
         val retryClient = buildSilentClient(cookieJar)
         when (val retry = performSilentPortalFetch(retryClient, fallbackUserId)) {
             is SyncAttemptOutcome.Synced -> SilentSyncResult(SilentSessionStatus.SYNCED, retry.snapshot)
@@ -452,20 +515,22 @@ class SrmAcademiaScraper {
     }
 
     /**
-     * Lightweight single-request keep-alive ping against HRDSystem.jsp using the persisted
-     * CookieJar (without scraping Profile, Attendance, Marks, or Timetable).
-     * Never clears cookies or saved credentials on any outcome.
+- Lightweight single-request keep-alive ping against HRDSystem.jsp using the persisted
+- CookieJar (without scraping Profile, Attendance, Marks, or Timetable).
+- Never clears cookies or saved credentials on any outcome.
      */
     suspend fun pingKeepAlive(cookieJar: PersistentPortalCookieJar): SilentSessionStatus =
+        pingKeepAliveDetailed(cookieJar).status
+
+    suspend fun pingKeepAliveDetailed(cookieJar: PersistentPortalCookieJar): KeepAlivePingResult =
         withContext(Dispatchers.IO) {
             if (!cookieJar.hasSavedSession()) {
-                return@withContext SilentSessionStatus.NO_SAVED_SESSION
+                return@withContext KeepAlivePingResult(SilentSessionStatus.NO_SAVED_SESSION, "paused")
             }
             val client = buildSilentClient(cookieJar)
             val req = Request.Builder()
                 .url(SP_HOME_URL)
                 .get()
-                .header("User-Agent", MOBILE_CHROME_UA)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7")
                 .header("Referer", "$SP_PORTAL_BASE/")
@@ -476,30 +541,87 @@ class SrmAcademiaScraper {
                     Triple(resp.code, resp.request.url.toString(), resp.body?.string().orEmpty())
                 }
             } catch (_: java.io.IOException) {
-                return@withContext SilentSessionStatus.NETWORK_UNAVAILABLE
+                return@withContext KeepAlivePingResult(SilentSessionStatus.NETWORK_UNAVAILABLE, "network")
             } catch (_: Exception) {
-                return@withContext SilentSessionStatus.NETWORK_UNAVAILABLE
+                return@withContext KeepAlivePingResult(SilentSessionStatus.NETWORK_UNAVAILABLE, "network")
             }
 
             if (statusCode >= 500) {
-                return@withContext SilentSessionStatus.NETWORK_UNAVAILABLE
+                return@withContext KeepAlivePingResult(SilentSessionStatus.NETWORK_UNAVAILABLE, "5xx")
             }
-            if (isExpiredSessionResponse(statusCode, finalUrl, html)) {
-                return@withContext SilentSessionStatus.EXPIRED
+            if (isPrimaryPortalExpired(statusCode, finalUrl, html)) {
+                val label = when {
+                    statusCode == 401 -> "401"
+                    else -> "youLogin.jsp"
+                }
+                return@withContext KeepAlivePingResult(SilentSessionStatus.EXPIRED, label)
+            }
+            if (statusCode == 403) {
+                return@withContext KeepAlivePingResult(SilentSessionStatus.PARSE_ERROR, "403")
             }
             if (isLikelyPortalErrorOrCaptiveHtml(html)) {
-                return@withContext SilentSessionStatus.PARSE_ERROR
+                return@withContext KeepAlivePingResult(SilentSessionStatus.PARSE_ERROR, "parse_error")
             }
-            SilentSessionStatus.SYNCED
+            KeepAlivePingResult(SilentSessionStatus.SYNCED, "200 OK")
         }
 
+    private fun isPrimaryPortalExpired(statusCode: Int, finalUrl: String, html: String): Boolean {
+        if (statusCode == 401) return true
+        // HTTP 403 without a login redirect or login HTML can be transient WAF throttling;
+        // only classify as EXPIRED when URL or body confirms a login redirect/form.
+        if (statusCode == 403) {
+            return isExpiredSessionResponse(200, finalUrl, html)
+        }
+        return isExpiredSessionResponse(statusCode, finalUrl, html)
+    }
+
     private fun buildSilentClient(cookieJar: okhttp3.CookieJar): OkHttpClient {
+        val persistentJar = cookieJar as? PersistentPortalCookieJar
+        val resolvedUa = persistentJar?.getWebViewUserAgent()?.takeIf { it.isNotBlank() } ?: MOBILE_CHROME_UA
+        val effectiveJar = if (persistentJar != null) GuardedSilentCookieJar(persistentJar) else cookieJar
         return OkHttpClient.Builder()
-            .cookieJar(cookieJar)
+            .cookieJar(effectiveJar)
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(18, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val original = chain.request()
+                val reqBuilder = original.newBuilder()
+                if (original.header("User-Agent") == null) {
+                    reqBuilder.header("User-Agent", resolvedUa)
+                }
+                if (original.header("Accept") == null) {
+                    reqBuilder.header(
+                        "Accept",
+                        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"
+                    )
+                }
+                if (original.header("Accept-Language") == null) {
+                    reqBuilder.header("Accept-Language", "en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7")
+                }
+                if (original.header("Referer") == null &&
+                    original.url.host.endsWith("srmist.edu.in", ignoreCase = true)
+                ) {
+                    reqBuilder.header("Referer", SP_HOME_URL)
+                }
+                chain.proceed(reqBuilder.build())
+            }
+            .apply {
+                if (persistentJar != null) {
+                    addNetworkInterceptor { chain ->
+                        val response = chain.proceed(chain.request())
+                        val reqUrl = response.request.url.toString()
+                        if (GuardedSilentCookieJar.shouldSkipResponseCookies(reqUrl, response.code)) {
+                            response.newBuilder()
+                                .removeHeader("Set-Cookie")
+                                .build()
+                        } else {
+                            response
+                        }
+                    }
+                }
+            }
             .configureSrmPortalSsl()
             .build()
     }
@@ -511,7 +633,6 @@ class SrmAcademiaScraper {
         val homeReq = Request.Builder()
             .url(SP_HOME_URL)
             .get()
-            .header("User-Agent", MOBILE_CHROME_UA)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7")
             .header("Referer", "$SP_PORTAL_BASE/")
@@ -530,10 +651,10 @@ class SrmAcademiaScraper {
         if (statusCode >= 500) {
             return SyncAttemptOutcome.NetworkUnavailable
         }
-        if (isExpiredSessionResponse(statusCode, finalUrl, homeHtml)) {
+        if (isPrimaryPortalExpired(statusCode, finalUrl, homeHtml)) {
             return SyncAttemptOutcome.Expired
         }
-        if (isLikelyPortalErrorOrCaptiveHtml(homeHtml)) {
+        if (statusCode == 403 || isLikelyPortalErrorOrCaptiveHtml(homeHtml)) {
             return SyncAttemptOutcome.NetworkUnavailable
         }
 
@@ -546,10 +667,10 @@ class SrmAcademiaScraper {
     }
 
     /**
-     * Attempts silent form re-authentication using a fresh temporary cookie jar (never sending stale/expired
-     * SRM or Zoho cookies) and a newly fetched login/CSRF token.
-     * Returns null when re-login succeeded and refreshed cookies were persisted; otherwise returns the exact
-     * non-destructive [SilentSyncResult] error classification.
+- Attempts silent form re-authentication using a fresh temporary cookie jar (never sending stale/expired
+- SRM or Zoho cookies) and a newly fetched login/CSRF token.
+- Returns null when re-login succeeded and refreshed cookies were persisted; otherwise returns the exact
+- non-destructive [SilentSyncResult] error classification.
      */
     private fun attemptSilentPortalReLogin(
         targetCookieJar: PersistentPortalCookieJar,
@@ -720,9 +841,7 @@ class SrmAcademiaScraper {
             }
 
             val subStatuses = listOf(profileRes.status, attRes.status, marksRes.status, ttRes.status)
-            if (subStatuses.any { it == EndpointFetchStatus.EXPIRED }) {
-                return SyncAttemptOutcome.Expired
-            }
+            val coreStatuses = listOf(attRes.status, marksRes.status, ttRes.status)
 
             val profileHtml = profileRes.html
             val attendanceHtml = attRes.html
@@ -735,9 +854,13 @@ class SrmAcademiaScraper {
                 .joinToString("\n")
 
             val rawAttendance = parseAttendanceHtml(attendanceHtml).ifEmpty { parseAttendanceHtml(portalHomeHtml) }
-            val rawMarks = parseMarksHtml(marksHtml)
+            val baseMarks = parseMarksHtml(marksHtml)
                 .ifEmpty { parseMarksHtml(attendanceHtml) }
                 .ifEmpty { parseMarksHtml(portalHomeHtml) }
+            val rawMarks = mergeComponentWiseMarks(
+                baseMarks,
+                fetchComponentWiseMarksMap(client, cookieHeader, marksHtml, attendanceHtml, portalHomeHtml)
+            )
             val legendMeta = extractCourseLegend(combinedLegendHtml)
             val parsedAttendance = enrichAttendanceMetadata(rawAttendance, legendMeta, rawMarks)
             val parsedMarks = enrichMarksMetadata(rawMarks, legendMeta, parsedAttendance)
@@ -762,12 +885,10 @@ class SrmAcademiaScraper {
             )
 
             if (parsedAttendance.isEmpty() && parsedMarks.isEmpty() && parsedTimetable.isEmpty() && profileHtml.isBlank()) {
-                return if (subStatuses.all { it == EndpointFetchStatus.NETWORK_ERROR } ||
-                    subStatuses.any { it == EndpointFetchStatus.NETWORK_ERROR }
-                ) {
-                    SyncAttemptOutcome.NetworkUnavailable
-                } else {
-                    SyncAttemptOutcome.ParseError
+                return when {
+                    coreStatuses.all { it == EndpointFetchStatus.EXPIRED } -> SyncAttemptOutcome.Expired
+                    subStatuses.any { it == EndpointFetchStatus.NETWORK_ERROR } -> SyncAttemptOutcome.NetworkUnavailable
+                    else -> SyncAttemptOutcome.ParseError
                 }
             }
 
@@ -846,9 +967,9 @@ class SrmAcademiaScraper {
     }
 
     /**
-     * Fetches Student Profile, Attendance, Marks, and Timetable using authenticated cookies
-     * obtained from the background WebView login session. Also accepts pre-fetched HTML pages
-     * (e.g. via same-origin WebView fetch fallback when campus Wi-Fi blocks OkHttp TLS).
+- Fetches Student Profile, Attendance, Marks, and Timetable using authenticated cookies
+- obtained from the background WebView login session. Also accepts pre-fetched HTML pages
+- (e.g. via same-origin WebView fetch fallback when campus Wi-Fi blocks OkHttp TLS).
      */
     suspend fun fetchWithAuthenticatedSession(
         userId: String,
@@ -921,9 +1042,13 @@ class SrmAcademiaScraper {
 
             val rawAttendance = parseAttendanceHtml(attendanceHtml)
                 .ifEmpty { parseAttendanceHtml(portalHomeHtml) }
-            val rawMarks = parseMarksHtml(marksHtml)
+            val baseMarks = parseMarksHtml(marksHtml)
                 .ifEmpty { parseMarksHtml(attendanceHtml) }
                 .ifEmpty { parseMarksHtml(portalHomeHtml) }
+            val rawMarks = mergeComponentWiseMarks(
+                baseMarks,
+                fetchComponentWiseMarksMap(client, cookieHeader, marksHtml, attendanceHtml, portalHomeHtml)
+            )
             val legendMeta = extractCourseLegend(combinedLegendHtml)
             val parsedAttendance = enrichAttendanceMetadata(rawAttendance, legendMeta, rawMarks)
             val parsedMarks = enrichMarksMetadata(rawMarks, legendMeta, parsedAttendance)
@@ -1016,16 +1141,189 @@ class SrmAcademiaScraper {
         return ""
     }
 
+    private fun fetchComponentWiseMarksMap(
+        client: OkHttpClient,
+        cookieHeader: String,
+        vararg candidateHtmls: String
+    ): Map<String, List<MarkComponent>> {
+        val marksHtml = candidateHtmls.firstOrNull {
+            it.contains("funViewComponentWiseMarks", ignoreCase = true)
+        } ?: return emptyMap()
+
+        val doc = Jsoup.parse(marksHtml)
+        val csrfSalt = candidateHtmls.firstNotNullOfOrNull { html ->
+            Jsoup.parse(html).selectFirst("input#csrfPreventionSalt, input[name=csrfPreventionSalt]")
+                ?.attr("value")?.trim()?.takeIf { it.isNotBlank() }
+        }.orEmpty()
+
+        // Prime session state just like HRDSystem.jsp's funShow(13, studentInternalMarkDetails.jsp)
+        runCatching {
+            val primeBody = FormBody.Builder()
+                .add("iden", "13")
+                .add("filter", "")
+                .add("hdnFormDetails", "1")
+                .add("csrfPreventionSalt", csrfSalt)
+                .build()
+            val primeReq = Request.Builder()
+                .url(SP_MARKS_URL)
+                .apply { if (cookieHeader.isNotBlank()) header("Cookie", cookieHeader) }
+                .header("Origin", SP_ORIGIN)
+                .header("Referer", SP_HOME_URL)
+                .header("X-Requested-With", "XMLHttpRequest")
+                .post(primeBody)
+                .build()
+            client.newCall(primeReq).execute().close()
+        }
+
+        val onclickRegex = Regex(
+            """funViewComponentWiseMarks\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*,\s*['"][^'"]*['"]\s*,\s*['"]?([^'")\s]+)['"]?\s*\)"""
+        )
+        val result = linkedMapOf<String, List<MarkComponent>>()
+
+        for (el in doc.select("[onclick*=funViewComponentWiseMarks]")) {
+            val match = onclickRegex.find(el.attr("onclick")) ?: continue
+            val subjectId = match.groupValues[1].trim()
+            val subjectCode = cleanCourseCode(match.groupValues[2]).uppercase()
+            val status = match.groupValues[3].trim().ifBlank { "1" }
+            if (subjectId.isBlank() || subjectCode.isBlank() || result.containsKey(subjectCode)) continue
+
+            val formBody = FormBody.Builder()
+                .add("iden", "1")
+                .add("hdnSubjectId", subjectId)
+                .add("status", status)
+                .apply { if (csrfSalt.isNotBlank()) add("csrfPreventionSalt", csrfSalt) }
+                .build()
+
+            val req = Request.Builder()
+                .url(SP_MARKS_INNER_URL)
+                .apply { if (cookieHeader.isNotBlank()) header("Cookie", cookieHeader) }
+                .header("Origin", SP_ORIGIN)
+                .header("Referer", SP_HOME_URL)
+                .header("Accept", "text/html, */*; q=0.01")
+                .header("X-Requested-With", "XMLHttpRequest")
+                .post(formBody)
+                .build()
+
+            val innerHtml = runCatching {
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                }
+            }.getOrDefault("")
+
+            val parsed = parseInnerMarkComponentsHtml(innerHtml)
+            if (parsed.isNotEmpty()) {
+                result[subjectCode] = parsed
+            }
+        }
+        return result
+    }
+
+    private fun mergeComponentWiseMarks(
+        marks: List<SubjectMarks>,
+        detailMap: Map<String, List<MarkComponent>>
+    ): List<SubjectMarks> {
+        if (detailMap.isEmpty()) return marks
+        return marks.map { item ->
+            val detailed = detailMap[item.courseCode.trim().uppercase()]
+            if (!detailed.isNullOrEmpty()) {
+                val uniqueDetailed = detailed.distinctBy { comp ->
+                    val normName = comp.name.replace('\u00A0', ' ').trim().replace(Regex("\\s+"), " ").uppercase()
+                    "$normName|${String.format(java.util.Locale.US, "%.2f", comp.scored)}|${String.format(java.util.Locale.US, "%.2f", comp.maxMarks)}"
+                }
+                item.copy(components = uniqueDetailed)
+            } else item
+        }
+    }
+
+    suspend fun syncWithZohoAcademia(
+        emailOrNetId: String,
+        password: String,
+        cookieJar: PersistentPortalCookieJar,
+        onProgress: (String) -> Unit = {}
+    ): ScrapeOutcome {
+        return ZohoAcademiaScraper(cookieJar, buildSilentClient(cookieJar))
+            .loginAndScrape(emailOrNetId, password, onProgress)
+    }
+
     /**
-     * Authenticates purely via OkHttp against https://sp.srmist.edu.in/srmiststudentportal
-     * using the active JSESSIONID cookie + human-entered CAPTCHA text, then fetches
-     * Student Profile, Attendance, Internal Marks, and Timetable endpoints directly.
+- 6-attempt silent OCR retry loop for sp.srmist.edu.in.
+- Fetches a fresh SCaptchaServlet image, solves it on-device with ML Kit OCR,
+- and submits youLogin.jsp. Throws ManualCaptchaRequiredException if all attempts fail.
+     */
+    suspend fun syncWithStudentPortalAutoOcr(
+        registerOrNetId: String,
+        password: String,
+        persistToCookieJar: PersistentPortalCookieJar? = null,
+        onProgress: (String) -> Unit = {}
+    ): ScrapeOutcome = withContext(Dispatchers.IO) {
+        var lastCaptchaBytes: ByteArray? = null
+        val maxAttempts = 6
+        var attempt = 0
+        var blankReads = 0
+
+        while (attempt < maxAttempts) {
+            val challenge = preparePortalLoginSession(reuseExistingCookies = (attempt + blankReads) > 0)
+            lastCaptchaBytes = challenge.captchaBytes ?: lastCaptchaBytes
+            val bytes = challenge.captchaBytes
+            if (bytes == null) {
+                attempt++
+                continue
+            }
+
+            val ocrText = try {
+                CaptchaOcrSolver.solve(bytes)
+            } catch (unavailable: CaptchaOcrModuleUnavailableException) {
+                throw ManualCaptchaRequiredException(
+                    unavailable.message ?: "OCR module unavailable.",
+                    lastCaptchaBytes
+                )
+            }
+
+            if (ocrText.isNullOrBlank()) {
+                blankReads++
+                if (blankReads >= 4) break
+                continue
+            }
+
+            attempt++
+            onProgress("Verifying portal session ($attempt/$maxAttempts)...")
+
+            // Respect guardloginbottom.js minimum elapsed time (~1.2s) so LoginServlet accepts the token
+            val loadedAt = activePortalSession?.loadedAtMs ?: 0L
+            val elapsedMs = System.currentTimeMillis() - loadedAt
+            if (elapsedMs in 0..1199L) {
+                kotlinx.coroutines.delay(1200L - elapsedMs)
+            }
+
+            when (val outcome = syncWithStudentPortal(registerOrNetId, password, ocrText, onProgress, persistToCookieJar)) {
+                is ScrapeOutcome.Success -> return@withContext outcome
+                is ScrapeOutcome.Failure -> {
+                    lastCaptchaBytes = outcome.refreshedCaptchaBytes ?: lastCaptchaBytes
+                    if (outcome.message.contains("Invalid", ignoreCase = true) &&
+                        !outcome.message.contains("captcha", ignoreCase = true)
+                    ) {
+                        return@withContext outcome
+                    }
+                }
+            }
+        }
+        throw ManualCaptchaRequiredException(
+            "Automatic CAPTCHA verification failed after $maxAttempts attempts.",
+            lastCaptchaBytes
+        )
+    }
+
+    /**
+- Authenticates purely via OkHttp against https://sp.srmist.edu.in/srmiststudentportal
+- using the active JSESSIONID cookie + human-entered CAPTCHA text, then fetches
+- Student Profile, Attendance, Internal Marks, and Timetable endpoints directly.
      */
     suspend fun syncWithStudentPortal(
         registerOrNetId: String,
         password: String,
         captchaText: String,
-        onProgress: (String) -> Unit = {}
+        onProgress: (String) -> Unit = {},
+        persistToCookieJar: PersistentPortalCookieJar? = null
     ): ScrapeOutcome = withContext(Dispatchers.IO) {
         val userId = registerOrNetId.trim()
         if (userId.isBlank() || password.isEmpty()) {
@@ -1099,7 +1397,7 @@ class SrmAcademiaScraper {
             ) {
                 val refreshed = preparePortalLoginSession(reuseExistingCookies = true)
                 return@withContext ScrapeOutcome.Failure(
-                    message = "Incorrect CAPTCHA. A new CAPTCHA has been loaded — please try again.",
+                    message = "Incorrect CAPTCHA. A new CAPTCHA has been loaded â€” please try again.",
                     refreshedCaptchaBytes = refreshed.captchaBytes
                 )
             }
@@ -1159,7 +1457,11 @@ class SrmAcademiaScraper {
             )
 
             val rawAttendance = parseAttendanceHtml(attendanceHtml)
-            val rawMarks = parseMarksHtml(marksHtml).ifEmpty { parseMarksHtml(attendanceHtml) }
+            val baseMarks = parseMarksHtml(marksHtml).ifEmpty { parseMarksHtml(attendanceHtml) }
+            val rawMarks = mergeComponentWiseMarks(
+                baseMarks,
+                fetchComponentWiseMarksMap(client, "", marksHtml, attendanceHtml, portalHomeHtml)
+            )
             val combinedLegendHtml = listOf(timetableHtml, portalHomeHtml, attendanceHtml, marksHtml)
                 .filter { it.isNotBlank() }
                 .joinToString("\n")
@@ -1216,6 +1518,14 @@ class SrmAcademiaScraper {
                 lastSyncedEpochMs = System.currentTimeMillis(),
                 isSampleData = false
             )
+            val spUrl = SP_HOME_URL.toHttpUrlOrNull()
+            if (persistToCookieJar != null && spUrl != null) {
+                val spCookies = session.client.cookieJar.loadForRequest(spUrl)
+                if (spCookies.isNotEmpty()) {
+                    persistToCookieJar.replaceDomainCookies("sp.srmist.edu.in", spCookies)
+                    persistToCookieJar.recordPortalTouchMs()
+                }
+            }
             ScrapeOutcome.Success(snapshot)
         } catch (ex: Exception) {
             ScrapeOutcome.Failure(ex.localizedMessage ?: "Network error connecting to sp.srmist.edu.in.")
@@ -1223,8 +1533,8 @@ class SrmAcademiaScraper {
     }
 
     /**
-     * Fetches attendance, marks, and planner JSON directly from an external/local REST API
-     * (e.g., The Campus Web or self-hosted SRM JSON API).
+- Fetches attendance, marks, and planner JSON directly from an external/local REST API
+- (e.g., The Campus Web or self-hosted SRM JSON API).
      */
     suspend fun fetchFromCustomJsonApi(
         rawBaseUrl: String,
@@ -1775,6 +2085,7 @@ class SrmAcademiaScraper {
         private const val SP_ATTENDANCE_ALT_URL = "$SP_PORTAL_BASE/students/transaction/studentAttendanceDetails.jsp"
         private const val SP_MARKS_URL = "$SP_PORTAL_BASE/students/report/studentInternalMarkDetails.jsp"
         private const val SP_MARKS_ALT_URL = "$SP_PORTAL_BASE/students/report/studentMarksDetails.jsp"
+        private const val SP_MARKS_INNER_URL = "$SP_PORTAL_BASE/students/report/studentInternalMarkDetailsInner.jsp"
         private const val SP_TIMETABLE_URL = "$SP_PORTAL_BASE/students/report/studentTimeTableDetails.jsp"
         private const val SP_TIMETABLE_ALT_URL = "$SP_PORTAL_BASE/students/report/studentTimeTable.jsp"
         private const val SP_PROFILE_URL = "$SP_PORTAL_BASE/students/report/studentPersonalDetails.jsp"
@@ -1789,11 +2100,11 @@ class SrmAcademiaScraper {
         }
 
         private val TRAILING_VIEW_DETAILS_REGEX =
-            Regex("""(?:\s*[-–—|:]\s*)?(?:View\s+Details|Details)\s*$""", RegexOption.IGNORE_CASE)
+            Regex("""(?:\s*[-â€“â€”|:]\s*)?(?:View\s+Details|Details)\s*$""", RegexOption.IGNORE_CASE)
         private val TRAILING_SLASH_MARK_REGEX =
-            Regex("""\s*[-–—|:]\s*\d+(?:\.\d+)?\s*/\s*\d+(?:\.\d+)?(?:\s*%)?\s*$""")
+            Regex("""\s*[-â€“â€”|:]\s*\d+(?:\.\d+)?\s*/\s*\d+(?:\.\d+)?(?:\s*%)?\s*$""")
         private val TRAILING_MULTI_NUMERIC_COLS_REGEX =
-            Regex("""(?:\s*[-–—|:]\s*\d+(?:\.\d+)?%?){2,}\s*$""")
+            Regex("""(?:\s*[-â€“â€”|:]\s*\d+(?:\.\d+)?%?){2,}\s*$""")
 
         fun cleanCourseTitle(raw: String, courseCode: String = ""): String {
             if (raw.isBlank()) return ""
@@ -2321,140 +2632,140 @@ class SrmAcademiaScraper {
                         if (rowCode.isBlank() || TimetableCourseResolver.isSummaryCourse(rowCode)) return@runCatching
 
                         if (codeCellText.isNotBlank()) {
-                        activeCode = rowCode
-                        activeTitle = cleanCourseTitle(cellAt(titleIdx)?.text().orEmpty(), rowCode)
-                            .ifBlank { rowCode }
-                        activeType = inferCourseType(cellAt(typeIdx)?.text()?.trim().orEmpty(), rowCode)
-                        activeCredits = if (creditIdx >= 0) parseScrapedCredits(cellAt(creditIdx)?.text()) else null
-                        activeFaculty = cleanFacultyName(cellAt(facultyIdx)?.text())
-                    }
-
-                    val resolvedTitle = cleanCourseTitle(cellAt(titleIdx)?.text().orEmpty(), rowCode)
-                        .takeIf { it.isNotBlank() && !TimetableCourseResolver.isSummaryCourse(rowCode, it) }
-                        ?: activeTitle.ifBlank { rowCode }
-                    val resolvedType = inferCourseType(
-                        cellAt(typeIdx)?.text()?.trim().orEmpty().ifBlank { activeType },
-                        rowCode
-                    )
-                    val resolvedCredits = (if (creditIdx >= 0) parseScrapedCredits(cellAt(creditIdx)?.text()) else null)
-                        ?: activeCredits
-                    val resolvedFaculty = cleanFacultyName(cellAt(facultyIdx)?.text()).ifBlank { activeFaculty }
-
-                    val acc = grouped.getOrPut(rowCode) {
-                        MarksAccumulator(
-                            courseCode = rowCode,
-                            courseTitle = resolvedTitle,
-                            courseType = resolvedType,
-                            credits = resolvedCredits,
-                            facultyName = resolvedFaculty
-                        )
-                    }
-                    if (acc.facultyName.isBlank() && resolvedFaculty.isNotBlank()) {
-                        acc.facultyName = resolvedFaculty
-                    }
-                    if (resolvedTitle.length > acc.courseTitle.length && !TimetableCourseResolver.looksLikeCourseCodeOnly(resolvedTitle)) {
-                        acc.courseTitle = resolvedTitle
-                    }
-                    if (acc.credits == null && resolvedCredits != null) {
-                        acc.credits = resolvedCredits
-                    }
-
-                    val rowComponents = mutableListOf<MarkComponent>()
-                    if (perfIdx >= 0) {
-                        cellAt(perfIdx)?.let { perfCell ->
-                            rowComponents += parseComponentsFromCell(perfCell)
+                            activeCode = rowCode
+                            activeTitle = cleanCourseTitle(cellAt(titleIdx)?.text().orEmpty(), rowCode)
+                                .ifBlank { rowCode }
+                            activeType = inferCourseType(cellAt(typeIdx)?.text()?.trim().orEmpty(), rowCode)
+                            activeCredits = if (creditIdx >= 0) parseScrapedCredits(cellAt(creditIdx)?.text()) else null
+                            activeFaculty = cleanFacultyName(cellAt(facultyIdx)?.text())
                         }
-                    }
 
-                    if (rowComponents.isEmpty() && componentNameIdx >= 0 && (slashScoreColIdx >= 0 || (obtainedMarkIdx >= 0 && maxMarkIdx >= 0))) {
-                        val compLabelRaw = cellAt(componentNameIdx)?.text()?.trim().orEmpty()
-                        val compLabel = compLabelRaw.ifBlank { "Part ${acc.components.size + 1}" }
-                        val parsedPair = if (slashScoreColIdx >= 0) {
-                            val txt = cellAt(slashScoreColIdx)?.text()?.trim().orEmpty()
-                            Regex("""(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)""").find(txt)?.let { m ->
-                                val sc = m.groupValues[1].toDoubleOrNull()
-                                val mx = m.groupValues[2].toDoubleOrNull()
+                        val resolvedTitle = cleanCourseTitle(cellAt(titleIdx)?.text().orEmpty(), rowCode)
+                            .takeIf { it.isNotBlank() && !TimetableCourseResolver.isSummaryCourse(rowCode, it) }
+                            ?: activeTitle.ifBlank { rowCode }
+                        val resolvedType = inferCourseType(
+                            cellAt(typeIdx)?.text()?.trim().orEmpty().ifBlank { activeType },
+                            rowCode
+                        )
+                        val resolvedCredits = (if (creditIdx >= 0) parseScrapedCredits(cellAt(creditIdx)?.text()) else null)
+                            ?: activeCredits
+                        val resolvedFaculty = cleanFacultyName(cellAt(facultyIdx)?.text()).ifBlank { activeFaculty }
+
+                        val acc = grouped.getOrPut(rowCode) {
+                            MarksAccumulator(
+                                courseCode = rowCode,
+                                courseTitle = resolvedTitle,
+                                courseType = resolvedType,
+                                credits = resolvedCredits,
+                                facultyName = resolvedFaculty
+                            )
+                        }
+                        if (acc.facultyName.isBlank() && resolvedFaculty.isNotBlank()) {
+                            acc.facultyName = resolvedFaculty
+                        }
+                        if (resolvedTitle.length > acc.courseTitle.length && !TimetableCourseResolver.looksLikeCourseCodeOnly(resolvedTitle)) {
+                            acc.courseTitle = resolvedTitle
+                        }
+                        if (acc.credits == null && resolvedCredits != null) {
+                            acc.credits = resolvedCredits
+                        }
+
+                        val rowComponents = mutableListOf<MarkComponent>()
+                        if (perfIdx >= 0) {
+                            cellAt(perfIdx)?.let { perfCell ->
+                                rowComponents += parseComponentsFromCell(perfCell)
+                            }
+                        }
+
+                        if (rowComponents.isEmpty() && componentNameIdx >= 0 && (slashScoreColIdx >= 0 || (obtainedMarkIdx >= 0 && maxMarkIdx >= 0))) {
+                            val compLabelRaw = cellAt(componentNameIdx)?.text()?.trim().orEmpty()
+                            val compLabel = compLabelRaw.ifBlank { "Part ${acc.components.size + 1}" }
+                            val parsedPair = if (slashScoreColIdx >= 0) {
+                                val txt = cellAt(slashScoreColIdx)?.text()?.trim().orEmpty()
+                                Regex("""(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)""").find(txt)?.let { m ->
+                                    val sc = m.groupValues[1].toDoubleOrNull()
+                                    val mx = m.groupValues[2].toDoubleOrNull()
+                                    if (sc != null && mx != null && mx > 0.0) sc to mx else null
+                                }
+                            } else {
+                                val sc = cellAt(obtainedMarkIdx)?.text()?.trim()?.toDoubleOrNull()
+                                val mx = cellAt(maxMarkIdx)?.text()?.trim()?.toDoubleOrNull()
                                 if (sc != null && mx != null && mx > 0.0) sc to mx else null
                             }
-                        } else {
-                            val sc = cellAt(obtainedMarkIdx)?.text()?.trim()?.toDoubleOrNull()
-                            val mx = cellAt(maxMarkIdx)?.text()?.trim()?.toDoubleOrNull()
-                            if (sc != null && mx != null && mx > 0.0) sc to mx else null
-                        }
-                        if (parsedPair != null) {
-                            if (compLabel.equals("Total", ignoreCase = true) ||
-                                compLabel.equals("Grand Total", ignoreCase = true) ||
-                                compLabel.equals("Internal Total", ignoreCase = true)
-                            ) {
-                                acc.summaryComponent = MarkComponent(compLabel, parsedPair.first, parsedPair.second)
-                            } else {
-                                rowComponents += MarkComponent(compLabel, parsedPair.first, parsedPair.second)
-                            }
-                        }
-                    }
-
-                    if (rowComponents.isEmpty() && perfIdx < 0) {
-                        // Parse single/multi-column marks (e.g. CT-1 (15) | CT-2 (15) or Mark / Max. Mark across rows)
-                        val explicitCompName = cellAt(componentNameIdx)?.text()?.trim().orEmpty()
-                        for (cIdx in headers.indices) {
-                            if (cIdx == codeIdx || cIdx == titleIdx || cIdx == typeIdx || cIdx == creditIdx || cIdx == componentNameIdx) continue
-                            val hdr = rawHeaders[cIdx]
-                            val hdrLow = headers[cIdx]
-                            if (hdrLow.contains("total") || hdrLow.contains("s.no") || hdrLow.contains("sl") || hdrLow.contains("%")) continue
-                            val cellText = cellAt(cIdx)?.text()?.trim().orEmpty()
-                            val slashMatch = Regex("""(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)""").find(cellText)
-                            if (slashMatch != null) {
-                                val sc = slashMatch.groupValues[1].toDoubleOrNull()
-                                val mx = slashMatch.groupValues[2].toDoubleOrNull()
-                                if (sc != null && mx != null && mx > 0.0) {
-                                    val label = when {
-                                        explicitCompName.isNotBlank() -> explicitCompName
-                                        hdrLow.contains("mark") && hdrLow.contains("max") -> "CLA-${acc.components.size + rowComponents.size + 1}"
-                                        else -> hdr.substringBefore("(").trim()
-                                    }
-                                    rowComponents += MarkComponent(label, sc, mx)
-                                }
-                            } else if (cIdx != maxMarkIdx) {
-                                val scored = cellText.toDoubleOrNull() ?: continue
-                                val maxFromExplicit = if (maxMarkIdx >= 0) cellAt(maxMarkIdx)?.text()?.trim()?.toDoubleOrNull() else null
-                                val maxFromHdr = maxFromExplicit ?: Regex("""\((\d+(?:\.\d+)?)\)|/\s*(\d+(?:\.\d+)?)""")
-                                    .find(hdr)?.let { m ->
-                                        (m.groupValues[1].ifBlank { m.groupValues[2] }).toDoubleOrNull()
-                                    } ?: 20.0
-                                if (maxFromHdr > 0.0) {
-                                    val label = when {
-                                        explicitCompName.isNotBlank() -> explicitCompName
-                                        hdrLow.contains("mark") -> "CLA-${acc.components.size + rowComponents.size + 1}"
-                                        else -> hdr.substringBefore("(").trim()
-                                    }
-                                    rowComponents += MarkComponent(label, scored, maxFromHdr)
+                            if (parsedPair != null) {
+                                if (compLabel.equals("Total", ignoreCase = true) ||
+                                    compLabel.equals("Grand Total", ignoreCase = true) ||
+                                    compLabel.equals("Internal Total", ignoreCase = true)
+                                ) {
+                                    acc.summaryComponent = MarkComponent(compLabel, parsedPair.first, parsedPair.second)
+                                } else {
+                                    rowComponents += MarkComponent(compLabel, parsedPair.first, parsedPair.second)
                                 }
                             }
                         }
-                    }
 
-                    for (comp in rowComponents) {
-                        val isTotalLabel = comp.name.equals("Total", ignoreCase = true) ||
-                            comp.name.equals("Grand Total", ignoreCase = true)
-                        if (isTotalLabel) {
-                            acc.summaryComponent = comp
-                        } else {
-                            val uniqueName = if (acc.components.any { it.name.equals(comp.name, ignoreCase = true) }) {
-                                "${comp.name} #${acc.components.size + 1}"
-                            } else {
-                                comp.name
-                            }
-                            // Skip exact duplicate component entries when HTML repeats tables
-                            val isExactDup = acc.components.any {
-                                it.name.equals(comp.name, ignoreCase = true) &&
-                                    it.scored == comp.scored &&
-                                    it.maxMarks == comp.maxMarks
-                            }
-                            if (!isExactDup) {
-                                acc.components += comp.copy(name = uniqueName)
+                        if (rowComponents.isEmpty() && perfIdx < 0) {
+                            // Parse single/multi-column marks (e.g. CT-1 (15) | CT-2 (15) or Mark / Max. Mark across rows)
+                            val explicitCompName = cellAt(componentNameIdx)?.text()?.trim().orEmpty()
+                            for (cIdx in headers.indices) {
+                                if (cIdx == codeIdx || cIdx == titleIdx || cIdx == typeIdx || cIdx == creditIdx || cIdx == componentNameIdx) continue
+                                val hdr = rawHeaders[cIdx]
+                                val hdrLow = headers[cIdx]
+                                if (hdrLow.contains("total") || hdrLow.contains("s.no") || hdrLow.contains("sl") || hdrLow.contains("%")) continue
+                                val cellText = cellAt(cIdx)?.text()?.trim().orEmpty()
+                                val slashMatch = Regex("""(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)""").find(cellText)
+                                if (slashMatch != null) {
+                                    val sc = slashMatch.groupValues[1].toDoubleOrNull()
+                                    val mx = slashMatch.groupValues[2].toDoubleOrNull()
+                                    if (sc != null && mx != null && mx > 0.0) {
+                                        val label = when {
+                                            explicitCompName.isNotBlank() -> explicitCompName
+                                            hdrLow.contains("mark") && hdrLow.contains("max") -> "Internal"
+                                            else -> hdr.substringBefore("(").trim()
+                                        }
+                                        rowComponents += MarkComponent(label, sc, mx)
+                                    }
+                                } else if (cIdx != maxMarkIdx) {
+                                    val scored = cellText.toDoubleOrNull() ?: continue
+                                    val maxFromExplicit = if (maxMarkIdx >= 0) cellAt(maxMarkIdx)?.text()?.trim()?.toDoubleOrNull() else null
+                                    val maxFromHdr = maxFromExplicit ?: Regex("""\((\d+(?:\.\d+)?)\)|/\s*(\d+(?:\.\d+)?)""")
+                                        .find(hdr)?.let { m ->
+                                            (m.groupValues[1].ifBlank { m.groupValues[2] }).toDoubleOrNull()
+                                        } ?: 20.0
+                                    if (maxFromHdr > 0.0) {
+                                        val label = when {
+                                            explicitCompName.isNotBlank() -> explicitCompName
+                                            hdrLow.contains("mark") -> "Internal"
+                                            else -> hdr.substringBefore("(").trim()
+                                        }
+                                        rowComponents += MarkComponent(label, scored, maxFromHdr)
+                                    }
+                                }
                             }
                         }
-                    }
+
+                        for (comp in rowComponents) {
+                            val isTotalLabel = comp.name.equals("Total", ignoreCase = true) ||
+                                comp.name.equals("Grand Total", ignoreCase = true)
+                            if (isTotalLabel) {
+                                acc.summaryComponent = comp
+                            } else {
+                                val uniqueName = if (acc.components.any { it.name.equals(comp.name, ignoreCase = true) }) {
+                                    "${comp.name} #${acc.components.size + 1}"
+                                } else {
+                                    comp.name
+                                }
+                                // Skip exact duplicate component entries when HTML repeats tables
+                                val isExactDup = acc.components.any {
+                                    it.name.equals(comp.name, ignoreCase = true) &&
+                                        it.scored == comp.scored &&
+                                        it.maxMarks == comp.maxMarks
+                                }
+                                if (!isExactDup) {
+                                    acc.components += comp.copy(name = uniqueName)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2475,6 +2786,63 @@ class SrmAcademiaScraper {
                     facultyName = acc.facultyName
                 )
             }
+        }
+
+        fun parseInnerMarkComponentsHtml(html: String): List<MarkComponent> {
+            if (html.isBlank()) return emptyList()
+            val doc = Jsoup.parse(html)
+            doc.select("script, style").remove()
+            val components = mutableListOf<MarkComponent>()
+            val slashRegex = Regex("""(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)""")
+
+            for (table in doc.select("table")) {
+                val headerRow = table.select("tr").firstOrNull { row ->
+                    val t = row.text().lowercase()
+                    t.contains("component") && (t.contains("mark") || t.contains("max"))
+                } ?: continue
+                // Skip outer layout wrapper tables so nested component tables are parsed only once.
+                if (headerRow.closest("table") !== table) continue
+
+                val headers = headerRow.select("th, td").map { it.text().trim().lowercase() }
+                val compIdx = headers.indexOfFirst { it.contains("component") }
+                val markIdx = headers.indexOfFirst { it.contains("mark") || it.contains("max") }
+                if (compIdx < 0 || markIdx < 0) continue
+
+                val rows = table.select("tr").dropWhile { it != headerRow }.drop(1)
+                for (row in rows) {
+                    if (row.closest("table") !== table) continue
+                    val cols = row.select("> td").ifEmpty { row.select("td") }.map { it.text().trim() }
+                    if (cols.size <= maxOf(compIdx, markIdx)) continue
+                    val compName = cols[compIdx]
+                        .replace('\u00A0', ' ')
+                        .trim()
+                        .replace(Regex("\\s+"), " ")
+                    if (compName.isBlank() ||
+                        compName.equals("Total", ignoreCase = true) ||
+                        compName.equals("Grand Total", ignoreCase = true)
+                    ) continue
+
+                    val match = slashRegex.find(cols[markIdx]) ?: continue
+                    val scored = match.groupValues[1].toDoubleOrNull() ?: continue
+                    val max = match.groupValues[2].toDoubleOrNull() ?: continue
+                    if (max <= 0.0) continue
+
+                    val isDup = components.any {
+                        it.name.equals(compName, ignoreCase = true) &&
+                            it.scored == scored &&
+                            it.maxMarks == max
+                    }
+                    if (!isDup) {
+                        val uniqueName = if (components.any { it.name.equals(compName, ignoreCase = true) }) {
+                            "$compName #${components.size + 1}"
+                        } else {
+                            compName
+                        }
+                        components += MarkComponent(uniqueName, scored, max)
+                    }
+                }
+            }
+            return components
         }
 
         private fun parseComponentsFromCell(cell: Element): List<MarkComponent> {
@@ -2501,8 +2869,8 @@ class SrmAcademiaScraper {
         }
 
         /**
-         * Extracts registered course code, full subject title, slot letter(s), and room
-         * from SRM's timetable legend tables (or course registration summaries).
+- Extracts registered course code, full subject title, slot letter(s), and room
+- from SRM's timetable legend tables (or course registration summaries).
          */
         fun extractCourseLegend(html: String): List<CourseLookupEntry> {
             if (html.isBlank()) return emptyList()
@@ -2691,67 +3059,67 @@ class SrmAcademiaScraper {
                         if (dayOrder !in 1..5) return@runCatching
 
                         expandedCells.drop(1).forEachIndexed { idx, cell ->
-                        val trimmed = cell.trim()
-                        if (trimmed.isBlank() || trimmed == "-" || trimmed == "--" || trimmed == "---" || trimmed.equals("X", ignoreCase = true)) {
-                            return@forEachIndexed
-                        }
+                            val trimmed = cell.trim()
+                            if (trimmed.isBlank() || trimmed == "-" || trimmed == "--" || trimmed == "---" || trimmed.equals("X", ignoreCase = true)) {
+                                return@forEachIndexed
+                            }
 
-                        val timeLabel = parsedHeaderTimes.getOrNull(idx)?.takeIf { it.isNotBlank() }
-                            ?: defaultTimeLabels.getOrElse(idx) { "Hour ${idx + 1}" }
-                        val hourNumber = idx + 1
-                        val hourBadge = "H$hourNumber"
+                            val timeLabel = parsedHeaderTimes.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                                ?: defaultTimeLabels.getOrElse(idx) { "Hour ${idx + 1}" }
+                            val hourNumber = idx + 1
+                            val hourBadge = "H$hourNumber"
 
-                        val matched = TimetableCourseResolver.resolveEntryForCell(trimmed, lookupIndex)
-                        if (matched != null) {
-                            val cleanedMatchedTitle = cleanCourseTitle(matched.courseTitle, matched.courseCode)
-                            val title = attTitleByCode[matched.courseCode.uppercase()]
-                                ?: cleanedMatchedTitle
-                                    .takeIf { it.isNotBlank() && !TimetableCourseResolver.looksLikeCourseCodeOnly(it) && !TimetableCourseResolver.looksLikeRawSlotCode(it) }
-                                ?: matched.courseCode
-                            val room = matched.room.ifBlank {
-                                roomTokenRegex.find(trimmed)?.value?.trim().orEmpty()
-                            }.ifBlank { "SRM Campus" }
-                            slots += TimetableSlot(
-                                id = "do$dayOrder-$hourNumber",
-                                dayOrder = dayOrder,
-                                hourOrder = hourNumber,
-                                timeSlot = timeLabel,
-                                courseCode = matched.courseCode,
-                                courseTitle = title,
-                                room = room,
-                                slotCode = hourBadge,
-                                status = ClassStatus.UPCOMING,
-                                facultyName = matched.facultyName
-                            )
-                        } else if (TimetableCourseResolver.looksLikeRawSlotCode(trimmed)) {
-                            // Hide unassigned afternoon/lab slot codes (e.g., P6-P10) when course table is known
-                            if (!lookupIndex.hasCourses) {
+                            val matched = TimetableCourseResolver.resolveEntryForCell(trimmed, lookupIndex)
+                            if (matched != null) {
+                                val cleanedMatchedTitle = cleanCourseTitle(matched.courseTitle, matched.courseCode)
+                                val title = attTitleByCode[matched.courseCode.uppercase()]
+                                    ?: cleanedMatchedTitle
+                                        .takeIf { it.isNotBlank() && !TimetableCourseResolver.looksLikeCourseCodeOnly(it) && !TimetableCourseResolver.looksLikeRawSlotCode(it) }
+                                    ?: matched.courseCode
+                                val room = matched.room.ifBlank {
+                                    roomTokenRegex.find(trimmed)?.value?.trim().orEmpty()
+                                }.ifBlank { "SRM Campus" }
                                 slots += TimetableSlot(
                                     id = "do$dayOrder-$hourNumber",
                                     dayOrder = dayOrder,
                                     hourOrder = hourNumber,
                                     timeSlot = timeLabel,
-                                    courseCode = "",
-                                    courseTitle = "Free Period",
-                                    room = "SRM Campus",
+                                    courseCode = matched.courseCode,
+                                    courseTitle = title,
+                                    room = room,
                                     slotCode = hourBadge,
-                                    status = ClassStatus.UPCOMING
+                                    status = ClassStatus.UPCOMING,
+                                    facultyName = matched.facultyName
                                 )
-                            }
-                        } else {
-                            val extractedCode = TimetableCourseResolver.extractCourseCode(trimmed)
-                            val remainderTitle = if (!extractedCode.isNullOrBlank()) {
-                                trimmed.replace(extractedCode, "", ignoreCase = true)
-                                    .replace(roomTokenRegex, "")
-                                    .trim(' ', '-', ':', '/', '|', '(', ')')
+                            } else if (TimetableCourseResolver.looksLikeRawSlotCode(trimmed)) {
+                                // Hide unassigned afternoon/lab slot codes (e.g., P6-P10) when course table is known
+                                if (!lookupIndex.hasCourses) {
+                                    slots += TimetableSlot(
+                                        id = "do$dayOrder-$hourNumber",
+                                        dayOrder = dayOrder,
+                                        hourOrder = hourNumber,
+                                        timeSlot = timeLabel,
+                                        courseCode = "",
+                                        courseTitle = "Free Period",
+                                        room = "SRM Campus",
+                                        slotCode = hourBadge,
+                                        status = ClassStatus.UPCOMING
+                                    )
+                                }
                             } else {
-                                trimmed
-                            }
-                            val finalCode = extractedCode ?: cleanCourseCode(trimmed).ifBlank { trimmed.take(10) }
-                            val finalTitle = cleanCourseTitle(remainderTitle, finalCode)
-                                .takeIf { it.length > 2 && !TimetableCourseResolver.looksLikeRawSlotCode(it) }
-                                ?: finalCode
-                            val room = roomTokenRegex.find(trimmed)?.value?.trim().orEmpty().ifBlank { "SRM Campus" }
+                                val extractedCode = TimetableCourseResolver.extractCourseCode(trimmed)
+                                val remainderTitle = if (!extractedCode.isNullOrBlank()) {
+                                    trimmed.replace(extractedCode, "", ignoreCase = true)
+                                        .replace(roomTokenRegex, "")
+                                        .trim(' ', '-', ':', '/', '|', '(', ')')
+                                } else {
+                                    trimmed
+                                }
+                                val finalCode = extractedCode ?: cleanCourseCode(trimmed).ifBlank { trimmed.take(10) }
+                                val finalTitle = cleanCourseTitle(remainderTitle, finalCode)
+                                    .takeIf { it.length > 2 && !TimetableCourseResolver.looksLikeRawSlotCode(it) }
+                                    ?: finalCode
+                                val room = roomTokenRegex.find(trimmed)?.value?.trim().orEmpty().ifBlank { "SRM Campus" }
                                 slots += TimetableSlot(
                                     id = "do$dayOrder-$hourNumber",
                                     dayOrder = dayOrder,
@@ -2774,7 +3142,7 @@ class SrmAcademiaScraper {
 }
 
 /**
- * Configures OkHttpClient.Builder with SRM's SSL fallback for incomplete intermediate chains on *.srmist.edu.in.
+- Configures OkHttpClient.Builder with SRM's SSL fallback for incomplete intermediate chains on *.srmist.edu.in.
  */
 internal fun OkHttpClient.Builder.configureSrmPortalSsl(): OkHttpClient.Builder {
     val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {

@@ -29,7 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
@@ -594,7 +594,7 @@ fun TaskDetailBottomSheet(
                             .clickable { onToggleSubtask(task.id, sub.id) }
                     )
                     Icon(
-                        imageVector = Icons.Rounded.DriveFileMove,
+                        imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
                         contentDescription = "Promote to main task",
                         tint = tokens.accent,
                         modifier = Modifier
@@ -922,7 +922,7 @@ fun TaskListNameDialog(
 ) {
     val tokens = LocalSrmTokens.current
     val view = LocalView.current
-    val fieldFill = if (tokens.isDark) OpaqueModalTokens.DarkFieldFill else OpaqueModalTokens.LightFieldFill
+    val fieldFill = tokens.modalFieldFill
     var name by remember(initialName) { mutableStateOf(initialName) }
 
     Dialog(
@@ -1035,7 +1035,7 @@ fun SlateTimePickerDialog(
         is24Hour = false
     )
 
-    val modalSurface = if (tokens.isDark) OpaqueModalTokens.DarkSurface else OpaqueModalTokens.LightSurface
+    val modalSurface = tokens.modalSurface
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = modalSurface,

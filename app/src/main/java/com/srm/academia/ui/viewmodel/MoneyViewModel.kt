@@ -11,12 +11,13 @@ import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Fastfood
 import androidx.compose.material.icons.rounded.LocalCafe
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.srm.academia.data.model.AllowanceEntry
 import com.srm.academia.data.model.BillRecurrence
 import com.srm.academia.data.model.BillReminderItem
 import com.srm.academia.data.model.ExpenseCategory
@@ -62,6 +63,7 @@ data class MoneyUiState(
     val expenses: List<ExpenseItem> = emptyList(),
     val splits: List<SplitItem> = emptyList(),
     val billReminders: List<BillReminderItem> = emptyList(),
+    val allowances: List<AllowanceEntry> = emptyList(),
     val walletBalances: WalletBalances = WalletBalances(),
     val monthlyBudget: Double? = null,
     val selectedYearMonth: YearMonth = YearMonth.now(),
@@ -76,6 +78,7 @@ data class MoneyUiState(
     val editingBillReminder: BillReminderItem? = null,
     val showWalletSheet: Boolean = false,
     val showBudgetDialog: Boolean = false,
+    val showAllowanceDialog: Boolean = false,
     val confirmingDeleteExpense: ExpenseItem? = null,
     val confirmingSettleFriend: FriendSplitSummary? = null,
     val undoDeletedExpense: ExpenseItem? = null,
@@ -87,6 +90,7 @@ data class MoneyUiState(
         get() = confirmingDeleteExpense != null ||
             confirmingSettleFriend != null ||
             showBudgetDialog ||
+            showAllowanceDialog ||
             showWalletSheet ||
             showExpenseSheet ||
             showSplitSheet ||
@@ -100,6 +104,7 @@ object MoneyFormatters {
     private val monthShortFormatter = DateTimeFormatter.ofPattern("MMM yyyy", Locale.US)
     private val monthFullFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
     private val dayMonthFormatter = DateTimeFormatter.ofPattern("dd MMM", Locale.US)
+    private val fullDateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
     private val timeFormatter = DateTimeFormatter.ofPattern("hh:mm a", Locale.US)
 
     fun formatInr(amount: Double): String {
@@ -116,6 +121,9 @@ object MoneyFormatters {
     fun formatMonthShort(ym: YearMonth): String = ym.format(monthShortFormatter)
 
     fun formatMonthFull(ym: YearMonth): String = ym.format(monthFullFormatter)
+
+    fun formatAllowanceDate(epochMs: Long): String =
+        Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).toLocalDate().format(fullDateFormatter)
 
     fun formatDayGroupHeader(epochMs: Long, today: LocalDate = LocalDate.now()): String {
         val date = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -140,7 +148,7 @@ object MoneyFormatters {
         ExpenseCategory.FOOD_CANTEEN -> Icons.Rounded.Fastfood
         ExpenseCategory.SNACKS_CHAI -> Icons.Rounded.LocalCafe
         ExpenseCategory.TRAVEL_AUTO -> Icons.Rounded.DirectionsCar
-        ExpenseCategory.ACADEMICS_PRINT -> Icons.Rounded.MenuBook
+        ExpenseCategory.ACADEMICS_PRINT -> Icons.AutoMirrored.Rounded.MenuBook
         ExpenseCategory.SHOPPING -> Icons.Rounded.ShoppingBag
         ExpenseCategory.ENTERTAINMENT -> Icons.Rounded.Movie
         ExpenseCategory.OTHER -> Icons.Rounded.Category
@@ -170,27 +178,30 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
         val editingBillReminder: BillReminderItem? = null,
         val showWalletSheet: Boolean = false,
         val showBudgetDialog: Boolean = false,
+        val showAllowanceDialog: Boolean = false,
         val confirmingDeleteExpense: ExpenseItem? = null,
         val confirmingSettleFriend: FriendSplitSummary? = null,
         val undoDeletedExpense: ExpenseItem? = null,
         val statusBanner: String? = null
     )
 
+    private data class LedgerBundle(
+        val expenses: List<ExpenseItem>,
+        val splits: List<SplitItem>,
+        val billReminders: List<BillReminderItem>,
+        val budget: Double?,
+        val allowances: List<AllowanceEntry>
+    )
+
     private val ledgerDataFlow = combine(
         repository.expensesFlow,
         repository.splitsFlow,
         repository.billRemindersFlow,
-        repository.monthlyBudgetFlow
-    ) { expenses, splits, billReminders, budget ->
-        QuadData(expenses, splits, billReminders, budget)
+        repository.monthlyBudgetFlow,
+        repository.allowancesFlow
+    ) { expenses, splits, billReminders, budget, allowances ->
+        LedgerBundle(expenses, splits, billReminders, budget, allowances)
     }
-
-    private data class QuadData(
-        val expenses: List<ExpenseItem>,
-        val splits: List<SplitItem>,
-        val billReminders: List<BillReminderItem>,
-        val budget: Double?
-    )
 
     val uiState: StateFlow<MoneyUiState> = combine(
         ledgerDataFlow,
@@ -202,6 +213,7 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
             expenses = data.expenses,
             splits = data.splits,
             billReminders = data.billReminders,
+            allowances = data.allowances,
             walletBalances = wallets,
             monthlyBudget = data.budget,
             selectedYearMonth = local.selectedYearMonth,
@@ -216,6 +228,7 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
             editingBillReminder = local.editingBillReminder,
             showWalletSheet = local.showWalletSheet,
             showBudgetDialog = local.showBudgetDialog,
+            showAllowanceDialog = local.showAllowanceDialog,
             confirmingDeleteExpense = local.confirmingDeleteExpense,
             confirmingSettleFriend = local.confirmingSettleFriend,
             undoDeletedExpense = local.undoDeletedExpense,
@@ -593,8 +606,58 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openAllowanceDialog() {
+        localState.update { it.copy(showAllowanceDialog = true) }
+    }
+
+    fun dismissAllowanceDialog() {
+        localState.update { it.copy(showAllowanceDialog = false) }
+    }
+
+    fun addAllowance(
+        amount: Double,
+        dateSentMillis: Long,
+        paymentMode: PaymentMode,
+        note: String
+    ) {
+        if (amount <= 0.0 || amount.isNaN()) return
+        if (!debounceGate.tryAcquire("add_allowance_${dateSentMillis}_$amount")) return
+        val entry = AllowanceEntry(
+            id = UUID.randomUUID().toString(),
+            amount = SlateVaultSanitizer.sanitizeMoneyAmount(amount) ?: return,
+            dateSentMillis = dateSentMillis,
+            paymentMode = paymentMode,
+            note = SlateVaultSanitizer.sanitizeText(note, 160).ifBlank { "Monthly Allowance" },
+            creditedToWallet = true,
+            createdAt = System.currentTimeMillis()
+        )
+        repository.addAllowance(entry)
+        localState.update {
+            it.copy(
+                showAllowanceDialog = false,
+                statusBanner = "Added ${MoneyFormatters.formatInr(entry.amount)} allowance to ${paymentMode.displayName}"
+            )
+        }
+    }
+
+    fun deleteAllowance(id: String) {
+        val removed = repository.deleteAllowance(id) ?: return
+        localState.update {
+            it.copy(
+                statusBanner = "Removed ${MoneyFormatters.formatInr(removed.amount)} allowance"
+            )
+        }
+    }
+
     fun clearBanner() {
         localState.update { it.copy(statusBanner = null, undoDeletedExpense = null) }
+    }
+
+    fun resetMoneyData() {
+        repository.resetAllData()
+        localState.update {
+            LocalMoneyState(statusBanner = "Reset all Money data")
+        }
     }
 
     /**
@@ -615,6 +678,10 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
                 state.showBudgetDialog -> {
                     handled = true
                     state.copy(showBudgetDialog = false)
+                }
+                state.showAllowanceDialog -> {
+                    handled = true
+                    state.copy(showAllowanceDialog = false)
                 }
                 state.showWalletSheet -> {
                     handled = true
@@ -657,6 +724,10 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
                 state.showBudgetDialog -> {
                     handled = true
                     state.copy(showBudgetDialog = false)
+                }
+                state.showAllowanceDialog -> {
+                    handled = true
+                    state.copy(showAllowanceDialog = false)
                 }
                 state.showWalletSheet -> {
                     handled = true

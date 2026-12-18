@@ -549,7 +549,12 @@ fun SlateLoadingScreen(
             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
                 append("Welcome to ")
             }
-            withStyle(SpanStyle(fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic)) {
+            withStyle(
+                SpanStyle(
+                    fontWeight = FontWeight.ExtraBold,
+                    fontStyle = FontStyle.Italic
+                )
+            ) {
                 append("Slate")
             }
         }

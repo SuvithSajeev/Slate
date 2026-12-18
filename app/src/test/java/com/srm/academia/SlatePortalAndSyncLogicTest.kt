@@ -2,6 +2,7 @@ package com.srm.academia
 
 import com.srm.academia.data.local.PersistedCookieDto
 import com.srm.academia.data.local.PortalCookieHeaderMerger
+import com.srm.academia.data.local.PortalSessionDiagnostics
 import com.srm.academia.data.remote.SrmAcademiaScraper
 import com.srm.academia.domain.AttendanceTier
 import com.srm.academia.domain.PortalSyncPolicy
@@ -233,5 +234,74 @@ class SlatePortalAndSyncLogicTest {
         assertEquals(2, slots.size)
         assertEquals("Engineering Chemistry", slots[0].courseTitle)
         assertEquals("Calculus", slots[1].courseTitle)
+    }
+
+    @Test
+    fun workerKeepAliveIntervalAndBackgroundStalenessPolicyWork() {
+        assertEquals(15L, PortalSyncPolicy.WORKER_KEEP_ALIVE_INTERVAL_MINUTES)
+        val now = 1_765_000_000_000L
+        val thirtyFiveMinAgo = now - (35 * 60 * 1000L)
+        val sixtyMinAgo = now - (60 * 60 * 1000L)
+
+        // Never synced -> full scrape needed
+        assertTrue(PortalSyncPolicy.shouldFetchFullSnapshotInBackground(0L, now))
+        // Synced 35m ago -> lightweight keep-alive ping only (not stale yet)
+        assertFalse(PortalSyncPolicy.shouldFetchFullSnapshotInBackground(thirtyFiveMinAgo, now))
+        // Synced >= 60m ago -> stale, refresh full snapshot
+        assertTrue(PortalSyncPolicy.shouldFetchFullSnapshotInBackground(sixtyMinAgo, now))
+        // Forced refresh (e.g. class-end trigger) -> always refresh full snapshot
+        assertTrue(PortalSyncPolicy.shouldFetchFullSnapshotInBackground(thirtyFiveMinAgo, now, forceRefresh = true))
+    }
+
+    @Test
+    fun keepAlivePauseOnExpiryManualSyncFastPathAndDiagnosticsSanitizationWork() {
+        // Keep-alive schedules & runs only when signed in, opted-in, daytime, and NOT expired
+        assertTrue(PortalSyncPolicy.shouldScheduleBackgroundKeepAlive(hasSignedInSession = true, keepAliveEnabled = true, isSessionExpired = false))
+        assertFalse(PortalSyncPolicy.shouldScheduleBackgroundKeepAlive(hasSignedInSession = true, keepAliveEnabled = false, isSessionExpired = false))
+        assertFalse(PortalSyncPolicy.shouldScheduleBackgroundKeepAlive(hasSignedInSession = true, keepAliveEnabled = true, isSessionExpired = true))
+        assertFalse(PortalSyncPolicy.shouldScheduleBackgroundKeepAlive(hasSignedInSession = false, keepAliveEnabled = true, isSessionExpired = false))
+
+        assertTrue(PortalSyncPolicy.shouldRunWorkerKeepAlive(isDaytime = true, keepAliveEnabled = true, hasSignedInSession = true, isSessionExpired = false))
+        assertFalse(PortalSyncPolicy.shouldRunWorkerKeepAlive(isDaytime = false, keepAliveEnabled = true, hasSignedInSession = true, isSessionExpired = false))
+        assertFalse(PortalSyncPolicy.shouldRunWorkerKeepAlive(isDaytime = true, keepAliveEnabled = false, hasSignedInSession = true, isSessionExpired = false))
+        assertFalse(PortalSyncPolicy.shouldRunWorkerKeepAlive(isDaytime = true, keepAliveEnabled = true, hasSignedInSession = true, isSessionExpired = true))
+
+        // Manual sync skips doomed silent fetch when Google SSO session is already known expired
+        assertTrue(
+            PortalSyncPolicy.shouldOpenLoginDirectlyOnManualSync(
+                isSampleData = false,
+                hasResumableAuth = true,
+                isKnownExpired = true,
+                hasCustomApiUrl = false,
+                hasSavedCredentials = false
+            )
+        )
+        // While active session tries silent fetch first
+        assertFalse(
+            PortalSyncPolicy.shouldOpenLoginDirectlyOnManualSync(
+                isSampleData = false,
+                hasResumableAuth = true,
+                isKnownExpired = false,
+                hasCustomApiUrl = false,
+                hasSavedCredentials = false
+            )
+        )
+        // Guest with no resumable auth opens login immediately
+        assertTrue(
+            PortalSyncPolicy.shouldOpenLoginDirectlyOnManualSync(
+                isSampleData = true,
+                hasResumableAuth = false,
+                isKnownExpired = false,
+                hasCustomApiUrl = false,
+                hasSavedCredentials = false
+            )
+        )
+
+        // Diagnostics whitelist rejects raw tokens/URLs
+        assertEquals("200 OK", PortalSessionDiagnostics.sanitizeOutcome("200 OK"))
+        assertEquals("youLogin.jsp", PortalSessionDiagnostics.sanitizeOutcome("youLogin.jsp"))
+        assertEquals("network", PortalSessionDiagnostics.sanitizeOutcome("JSESSIONID=SECRET_COOKIE"))
+        assertEquals("Wi-Fi", PortalSessionDiagnostics.sanitizeNetworkType("Wi-Fi"))
+        assertEquals("Other", PortalSessionDiagnostics.sanitizeNetworkType("unknown_net"))
     }
 }

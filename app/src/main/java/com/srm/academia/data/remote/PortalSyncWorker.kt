@@ -18,6 +18,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.srm.academia.data.local.AcademiaDatabase
+import com.srm.academia.data.local.PortalBackendMode
+import com.srm.academia.data.local.PortalNetworkClassifier
 import com.srm.academia.data.local.PortalSessionStore
 import com.srm.academia.data.local.PortalSyncCoordinator
 import com.srm.academia.data.local.PreferencesManager
@@ -30,9 +32,9 @@ import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
 
 /**
- * Silent daytime-only (08:00-20:59) 1-hour WorkManager periodic sync using disk-persisted
+ * Silent daytime-only (08:00-20:59) 15-minute WorkManager keep-alive + stale sync using disk-persisted
  * sp.srmist.edu.in JSESSIONID cookies with exponential backoff.
- * Never clears saved cookies/credentials or overwrites cached portal data on error/captive responses.
+ * Cancels immediately on confirmed youLogin.jsp redirect and never wipes cached portal data.
  */
 class PortalSyncWorker(
     appContext: Context,
@@ -41,6 +43,12 @@ class PortalSyncWorker(
 
     override suspend fun doWork(): Result {
         return runCatching {
+            val prefs = PreferencesManager(applicationContext)
+            val keepAliveEnabled = prefs.backgroundKeepAliveEnabledFlow.firstOrNull() ?: true
+            if (!keepAliveEnabled) {
+                cancelScheduledSync(applicationContext)
+                return Result.success()
+            }
             if (!PortalSyncPolicy.isDaytimeSyncWindow()) {
                 return Result.success()
             }
@@ -49,7 +57,11 @@ class PortalSyncWorker(
                 return Result.success()
             }
             PortalSyncCoordinator.mutex.withLock {
-                val prefs = PreferencesManager(applicationContext)
+                val alreadyExpired = prefs.portalSessionExpiredFlow.firstOrNull() ?: false
+                if (alreadyExpired) {
+                    cancelScheduledSync(applicationContext)
+                    return@withLock Result.success()
+                }
                 val triggerSource = inputData.getString(KEY_TRIGGER_SOURCE).orEmpty()
                 val isClassEndTrigger = triggerSource == TRIGGER_CLASS_END
                 val lastSyncMs = prefs.lastPortalSyncMsFlow.firstOrNull() ?: 0L
@@ -59,10 +71,12 @@ class PortalSyncWorker(
                 } else {
                     PortalSyncPolicy.ON_START_COOLDOWN_MS
                 }
-                if (lastSyncMs > 0L && nowMs >= lastSyncMs && (nowMs - lastSyncMs) < minCooldownMs) {
+                val sessionStore = PortalSessionStore(applicationContext)
+                val lastTouchMs = sessionStore.cookieJar.getLastPortalTouchMs()
+                val recentTouchCutoff = maxOf(lastSyncMs, lastTouchMs)
+                if (isClassEndTrigger && lastSyncMs > 0L && nowMs >= lastSyncMs && (nowMs - lastSyncMs) < minCooldownMs) {
                     return@withLock Result.success()
                 }
-                val sessionStore = PortalSessionStore(applicationContext)
                 val savedCreds = sessionStore.getSavedCredentials()
                 val customApiUrl = prefs.customApiBaseUrlFlow.firstOrNull().orEmpty()
                 val hasCreds = savedCreds.first.isNotBlank() && savedCreds.second.isNotEmpty()
@@ -75,15 +89,60 @@ class PortalSyncWorker(
                 if (profile == null || profile.isSampleData) {
                     return@withLock Result.success()
                 }
-                val result = SrmAcademiaScraper().trySilentSessionSync(
+                val backendMode = prefs.portalBackendModeFlow.firstOrNull() ?: PortalBackendMode.AUTO
+                val scraper = SrmAcademiaScraper()
+                val netType = PortalNetworkClassifier.detectNetworkType(applicationContext)
+                val isStaleData = PortalSyncPolicy.shouldFetchFullSnapshotInBackground(
+                    lastSyncEpochMs = lastSyncMs,
+                    nowEpochMs = nowMs,
+                    forceRefresh = isClassEndTrigger
+                )
+
+                // Lightweight authenticated GET keep-alive every ~15m to slide JSESSIONID idle timer
+                if (!isStaleData &&
+                    customApiUrl.isBlank() &&
+                    backendMode != PortalBackendMode.ACADEMIA &&
+                    sessionStore.cookieJar.hasSavedSession()
+                ) {
+                    if (recentTouchCutoff > 0L && nowMs >= recentTouchCutoff && (nowMs - recentTouchCutoff) < minCooldownMs) {
+                        return@withLock Result.success()
+                    }
+                    val ping = scraper.pingKeepAliveDetailed(sessionStore.cookieJar)
+                    prefs.recordKeepAlivePing(nowMs, ping.sanitizedOutcome, netType)
+                    when (ping.status) {
+                        SilentSessionStatus.SYNCED -> {
+                            sessionStore.cookieJar.recordPortalTouchMs()
+                            prefs.setPortalSessionExpired(false)
+                            return@withLock Result.success()
+                        }
+                        SilentSessionStatus.EXPIRED,
+                        SilentSessionStatus.INVALID_CREDENTIALS -> {
+                            prefs.setPortalSessionExpired(true)
+                            cancelScheduledSync(applicationContext)
+                            return@withLock Result.success()
+                        }
+                        SilentSessionStatus.NETWORK_UNAVAILABLE -> {
+                            return@withLock if (runAttemptCount < 2) Result.retry() else Result.success()
+                        }
+                        SilentSessionStatus.PARSE_ERROR,
+                        SilentSessionStatus.NO_SAVED_SESSION -> {
+                            return@withLock Result.success()
+                        }
+                    }
+                }
+
+                val result = scraper.trySilentSessionSync(
                     cookieJar = sessionStore.cookieJar,
                     fallbackUserId = profile.registerNumber,
                     savedCredentials = savedCreds,
-                    customApiBaseUrl = customApiUrl
+                    customApiBaseUrl = customApiUrl,
+                    backendMode = backendMode
                 )
                 when (result.status) {
                     SilentSessionStatus.SYNCED -> {
                         sessionStore.cookieJar.recordPortalTouchMs()
+                        prefs.setPortalSessionExpired(false)
+                        prefs.recordKeepAlivePing(nowMs, "200 OK", netType)
                         val synced = result.snapshot
                         if (synced != null && (synced.attendance.isNotEmpty() || synced.marks.isNotEmpty())) {
                             dao.replaceSnapshot(synced)
@@ -100,11 +159,20 @@ class PortalSyncWorker(
                         Result.success()
                     }
                     SilentSessionStatus.NETWORK_UNAVAILABLE -> {
+                        prefs.recordKeepAlivePing(nowMs, "network", netType)
                         if (!isClassEndTrigger && runAttemptCount < 2) Result.retry() else Result.success()
                     }
-                    SilentSessionStatus.PARSE_ERROR,
                     SilentSessionStatus.EXPIRED,
-                    SilentSessionStatus.INVALID_CREDENTIALS,
+                    SilentSessionStatus.INVALID_CREDENTIALS -> {
+                        prefs.recordKeepAlivePing(nowMs, "youLogin.jsp", netType)
+                        prefs.setPortalSessionExpired(true)
+                        cancelScheduledSync(applicationContext)
+                        Result.success()
+                    }
+                    SilentSessionStatus.PARSE_ERROR -> {
+                        prefs.recordKeepAlivePing(nowMs, "parse_error", netType)
+                        Result.success()
+                    }
                     SilentSessionStatus.NO_SAVED_SESSION -> Result.success()
                 }
             }
@@ -123,10 +191,11 @@ class PortalSyncWorker(
         fun schedulePeriodicSync(context: Context) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
                 .build()
             val workRequest = PeriodicWorkRequestBuilder<PortalSyncWorker>(
-                PortalSyncPolicy.WORKER_INTERVAL_HOURS,
-                TimeUnit.HOURS
+                PortalSyncPolicy.WORKER_KEEP_ALIVE_INTERVAL_MINUTES,
+                TimeUnit.MINUTES
             )
                 .setConstraints(constraints)
                 .setBackoffCriteria(
@@ -156,6 +225,12 @@ class PortalSyncWorker(
                 ExistingWorkPolicy.REPLACE,
                 workRequest
             )
+        }
+
+        fun cancelScheduledSync(context: Context) {
+            val wm = WorkManager.getInstance(context.applicationContext)
+            wm.cancelUniqueWork(UNIQUE_WORK_NAME)
+            wm.cancelUniqueWork(UNIQUE_CLASS_END_WORK_NAME)
         }
     }
 }

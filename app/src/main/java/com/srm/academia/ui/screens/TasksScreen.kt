@@ -41,14 +41,14 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
@@ -99,6 +99,7 @@ import com.srm.academia.ui.components.SlateTopBarActions
 import com.srm.academia.ui.components.StatusPill
 import com.srm.academia.ui.components.bouncyPress
 import com.srm.academia.ui.haptics.SlateHaptics
+import com.srm.academia.ui.theme.KospixDisplayFontFamily
 import com.srm.academia.ui.theme.LocalSrmTokens
 import com.srm.academia.ui.theme.SemanticColors
 import com.srm.academia.ui.theme.ThemePreset
@@ -167,12 +168,18 @@ fun TasksScreen(
         }
     }
 
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    val dockClearance = com.srm.academia.ui.theme.LocalSlateDockClearance.current
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp + navBarBottom),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(
+            start = layout.screenHorizontalPadding,
+            end = layout.screenHorizontalPadding,
+            top = 8.dp,
+            bottom = dockClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(layout.sectionGap)
     ) {
         // Unified Liquid Glass Header
         item {
@@ -203,79 +210,81 @@ fun TasksScreen(
             }
         }
 
-        // Hero Summary Card
+        // Compact 2-Up Tonal KPI Strip (Tasks Remaining + Deadlines/Overdue)
         item {
-            HeroGradientCard(
+            val primaryMetric = when (uiState.activeTab) {
+                TasksTab.MY_TASKS -> activeListTasks.size
+                TasksTab.STARRED -> starredTasks.size
+                TasksTab.UPCOMING -> uiState.tasks.count { !it.isCompleted && it.dueDateMillis != null }
+            }
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    SlateHaptics.tick(view)
-                    onOpenQuickCreate()
-                }
+                horizontalArrangement = Arrangement.spacedBy(layout.itemGap)
             ) {
-                val heroInkBrush = remember(tokens.heroInkGradientStart, tokens.heroInkGradientEnd) {
-                    Brush.linearGradient(listOf(tokens.heroInkGradientStart, tokens.heroInkGradientEnd))
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                com.srm.academia.ui.components.BentoTile(
+                    modifier = Modifier.weight(1.1f),
+                    containerColor = tokens.bentoPrimaryContainer,
+                    contentColor = tokens.onBentoPrimary,
+                    borderColor = tokens.bentoPrimaryBorder,
+                    cornerRadius = layout.bentoSmallRadius,
+                    contentPadding = PaddingValues(layout.bentoTilePadding),
+                    onClick = {
+                        SlateHaptics.tick(view)
+                        onOpenQuickCreate()
+                    }
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = when (uiState.activeTab) {
-                                TasksTab.MY_TASKS -> "TASKS & DEADLINES"
-                                TasksTab.STARRED -> "PRIORITY FOCUS"
-                                TasksTab.UPCOMING -> "SCHEDULE OVERVIEW"
+                                TasksTab.MY_TASKS -> "Remaining"
+                                TasksTab.STARRED -> "Starred"
+                                TasksTab.UPCOMING -> "Scheduled"
                             },
-                            color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.8.sp
-                            )
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = tokens.onBentoPrimary.copy(alpha = 0.74f)
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val primaryMetric = when (uiState.activeTab) {
-                            TasksTab.MY_TASKS -> activeListTasks.size
-                            TasksTab.STARRED -> starredTasks.size
-                            TasksTab.UPCOMING -> uiState.tasks.count { !it.isCompleted && it.dueDateMillis != null }
-                        }
                         RollingTabularText(
-                            text = "$primaryMetric ${if (primaryMetric == 1) "Task" else "Tasks"} Remaining",
+                            text = "$primaryMetric ${if (primaryMetric == 1) "Task" else "Tasks"}",
                             style = MaterialTheme.typography.headlineSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                brush = heroInkBrush
+                                fontFamily = KospixDisplayFontFamily,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold
                             ),
-                            color = tokens.heroChipText
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = if (overdueCount > 0) {
-                                "$overdueCount overdue • Tap + to add task or reminder"
-                            } else {
-                                "Tap + to add tasks, subtasks, due dates & alerts"
-                            },
-                            color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha),
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2
+                            color = tokens.onBentoPrimary
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(tokens.heroChipBg)
-                            .border(1.dp, tokens.heroChipBorder, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = when (uiState.activeTab) {
-                                TasksTab.MY_TASKS -> Icons.Rounded.TaskAlt
-                                TasksTab.STARRED -> Icons.Rounded.Star
-                                TasksTab.UPCOMING -> Icons.Rounded.EventAvailable
-                            },
-                            contentDescription = null,
-                            tint = tokens.heroChipText,
-                            modifier = Modifier.size(24.dp)
+                }
+                val deadlineBg = if (overdueCount > 0) tokens.bentoWarmContainer else tokens.bentoMintContainer
+                val deadlineFg = if (overdueCount > 0) tokens.onBentoWarm else tokens.onBentoMint
+                val deadlineBorder = if (overdueCount > 0) tokens.bentoWarmBorder else tokens.bentoMintBorder
+                com.srm.academia.ui.components.BentoTile(
+                    modifier = Modifier.weight(0.9f),
+                    containerColor = deadlineBg,
+                    contentColor = deadlineFg,
+                    borderColor = deadlineBorder,
+                    cornerRadius = layout.bentoSmallRadius,
+                    contentPadding = PaddingValues(layout.bentoTilePadding),
+                    onClick = {
+                        SlateHaptics.tick(view)
+                        onOpenQuickCreate()
+                    }
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (overdueCount > 0) "Attention" else "Today",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = deadlineFg.copy(alpha = 0.74f)
+                        )
+                        Text(
+                            text = if (overdueCount > 0) "$overdueCount Overdue" else "$todayCount Due",
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = KospixDisplayFontFamily,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = deadlineFg,
+                            maxLines = 1
                         )
                     }
                 }
@@ -367,7 +376,7 @@ fun TasksScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Sort,
+                                        imageVector = Icons.AutoMirrored.Rounded.Sort,
                                         contentDescription = "Sort",
                                         tint = tokens.textSecondary,
                                         modifier = Modifier.size(16.dp)
@@ -474,45 +483,50 @@ fun TasksScreen(
                         }
                     } else {
                         grouped.forEach { (bucket, itemsInBucket) ->
-                            item(key = "header_${bucket.name}") {
-                                Text(
-                                    text = bucket.label,
-                                    color = if (bucket == DeadlineBucket.OVERDUE) {
-                                        if (tokens.isDark) SemanticColors.LowRedText else SemanticColors.LowRedTextLight
-                                    } else {
-                                        tokens.textSecondary
-                                    },
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    modifier = Modifier.padding(top = 4.dp, start = 4.dp)
-                                )
-                            }
-                            items(itemsInBucket, key = { it.id }) { task ->
-                                TaskCardItem(
-                                    task = task,
-                                    listName = null,
-                                    canReorder = false,
-                                    canMoveUp = false,
-                                    canMoveDown = false,
-                                    isInlineSubtaskOpen = inlineSubtaskParentId == task.id,
-                                    onOpenDetail = { onOpenTaskDetail(task) },
-                                    onToggleComplete = {
-                                        SlateHaptics.confirm(view)
-                                        onToggleComplete(task.id)
-                                    },
-                                    onToggleStar = {
-                                        SlateHaptics.tick(view)
-                                        onToggleStar(task.id)
-                                    },
-                                    onMoveUp = {},
-                                    onMoveDown = {},
-                                    onToggleInlineSubtask = {
-                                        inlineSubtaskParentId = if (inlineSubtaskParentId == task.id) null else task.id
-                                    },
-                                    onAddSubtask = { title -> onAddSubtask(task.id, title) },
-                                    onToggleSubtask = { subId -> onToggleSubtask(task.id, subId) },
-                                    onPromoteSubtask = { subId -> onPromoteSubtask(task.id, subId) },
-                                    onMoveSubtask = { idx, delta -> onMoveSubtask(task.id, idx, delta) }
-                                )
+                            item(key = "bucket_${bucket.name}") {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = bucket.label,
+                                        color = if (bucket == DeadlineBucket.OVERDUE) {
+                                            if (tokens.isDark) SemanticColors.LowRedText else SemanticColors.LowRedTextLight
+                                        } else {
+                                            tokens.textSecondary
+                                        },
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        modifier = Modifier.padding(top = 4.dp, start = 4.dp)
+                                    )
+                                    com.srm.academia.ui.components.GroupedListContainer {
+                                        itemsInBucket.forEachIndexed { idx, task ->
+                                            TaskCardItem(
+                                                task = task,
+                                                listName = null,
+                                                canReorder = false,
+                                                canMoveUp = false,
+                                                canMoveDown = false,
+                                                isInlineSubtaskOpen = inlineSubtaskParentId == task.id,
+                                                showDivider = idx < itemsInBucket.lastIndex,
+                                                onOpenDetail = { onOpenTaskDetail(task) },
+                                                onToggleComplete = {
+                                                    SlateHaptics.confirm(view)
+                                                    onToggleComplete(task.id)
+                                                },
+                                                onToggleStar = {
+                                                    SlateHaptics.tick(view)
+                                                    onToggleStar(task.id)
+                                                },
+                                                onMoveUp = {},
+                                                onMoveDown = {},
+                                                onToggleInlineSubtask = {
+                                                    inlineSubtaskParentId = if (inlineSubtaskParentId == task.id) null else task.id
+                                                },
+                                                onAddSubtask = { title -> onAddSubtask(task.id, title) },
+                                                onToggleSubtask = { subId -> onToggleSubtask(task.id, subId) },
+                                                onPromoteSubtask = { subId -> onPromoteSubtask(task.id, subId) },
+                                                onMoveSubtask = { subIdx, delta -> onMoveSubtask(task.id, subIdx, delta) }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -527,34 +541,38 @@ fun TasksScreen(
                             )
                         }
                     } else {
-                        items(activeListTasks.indices.toList(), key = { activeListTasks[it].id }) { index ->
-                            val task = activeListTasks[index]
-                            TaskCardItem(
-                                task = task,
-                                listName = null,
-                                canReorder = sortOption == TaskSortOption.MY_ORDER && activeListTasks.size > 1,
-                                canMoveUp = index > 0,
-                                canMoveDown = index < activeListTasks.lastIndex,
-                                isInlineSubtaskOpen = inlineSubtaskParentId == task.id,
-                                onOpenDetail = { onOpenTaskDetail(task) },
-                                onToggleComplete = {
-                                    SlateHaptics.confirm(view)
-                                    onToggleComplete(task.id)
-                                },
-                                onToggleStar = {
-                                    SlateHaptics.tick(view)
-                                    onToggleStar(task.id)
-                                },
-                                onMoveUp = { activeList?.let { onReorderTask(it.id, task.id, -1) } },
-                                onMoveDown = { activeList?.let { onReorderTask(it.id, task.id, 1) } },
-                                onToggleInlineSubtask = {
-                                    inlineSubtaskParentId = if (inlineSubtaskParentId == task.id) null else task.id
-                                },
-                                onAddSubtask = { title -> onAddSubtask(task.id, title) },
-                                onToggleSubtask = { subId -> onToggleSubtask(task.id, subId) },
-                                onPromoteSubtask = { subId -> onPromoteSubtask(task.id, subId) },
-                                onMoveSubtask = { idx, delta -> onMoveSubtask(task.id, idx, delta) }
-                            )
+                        item(key = "active_tasks_group") {
+                            com.srm.academia.ui.components.GroupedListContainer {
+                                activeListTasks.forEachIndexed { index, task ->
+                                    TaskCardItem(
+                                        task = task,
+                                        listName = null,
+                                        canReorder = sortOption == TaskSortOption.MY_ORDER && activeListTasks.size > 1,
+                                        canMoveUp = index > 0,
+                                        canMoveDown = index < activeListTasks.lastIndex,
+                                        isInlineSubtaskOpen = inlineSubtaskParentId == task.id,
+                                        showDivider = index < activeListTasks.lastIndex,
+                                        onOpenDetail = { onOpenTaskDetail(task) },
+                                        onToggleComplete = {
+                                            SlateHaptics.confirm(view)
+                                            onToggleComplete(task.id)
+                                        },
+                                        onToggleStar = {
+                                            SlateHaptics.tick(view)
+                                            onToggleStar(task.id)
+                                        },
+                                        onMoveUp = { activeList?.let { onReorderTask(it.id, task.id, -1) } },
+                                        onMoveDown = { activeList?.let { onReorderTask(it.id, task.id, 1) } },
+                                        onToggleInlineSubtask = {
+                                            inlineSubtaskParentId = if (inlineSubtaskParentId == task.id) null else task.id
+                                        },
+                                        onAddSubtask = { title -> onAddSubtask(task.id, title) },
+                                        onToggleSubtask = { subId -> onToggleSubtask(task.id, subId) },
+                                        onPromoteSubtask = { subId -> onPromoteSubtask(task.id, subId) },
+                                        onMoveSubtask = { idx, delta -> onMoveSubtask(task.id, idx, delta) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -607,31 +625,36 @@ fun TasksScreen(
                     }
 
                     if (uiState.isCompletedExpanded) {
-                        items(completedListTasks, key = { "done_${it.id}" }) { task ->
-                            TaskCardItem(
-                                task = task,
-                                listName = null,
-                                canReorder = false,
-                                canMoveUp = false,
-                                canMoveDown = false,
-                                isInlineSubtaskOpen = false,
-                                onOpenDetail = { onOpenTaskDetail(task) },
-                                onToggleComplete = {
-                                    SlateHaptics.confirm(view)
-                                    onToggleComplete(task.id)
-                                },
-                                onToggleStar = {
-                                    SlateHaptics.tick(view)
-                                    onToggleStar(task.id)
-                                },
-                                onMoveUp = {},
-                                onMoveDown = {},
-                                onToggleInlineSubtask = {},
-                                onAddSubtask = {},
-                                onToggleSubtask = { subId -> onToggleSubtask(task.id, subId) },
-                                onPromoteSubtask = { subId -> onPromoteSubtask(task.id, subId) },
-                                onMoveSubtask = { idx, delta -> onMoveSubtask(task.id, idx, delta) }
-                            )
+                        item(key = "done_group") {
+                            com.srm.academia.ui.components.GroupedListContainer {
+                                completedListTasks.forEachIndexed { idx, task ->
+                                    TaskCardItem(
+                                        task = task,
+                                        listName = null,
+                                        canReorder = false,
+                                        canMoveUp = false,
+                                        canMoveDown = false,
+                                        isInlineSubtaskOpen = false,
+                                        showDivider = idx < completedListTasks.lastIndex,
+                                        onOpenDetail = { onOpenTaskDetail(task) },
+                                        onToggleComplete = {
+                                            SlateHaptics.confirm(view)
+                                            onToggleComplete(task.id)
+                                        },
+                                        onToggleStar = {
+                                            SlateHaptics.tick(view)
+                                            onToggleStar(task.id)
+                                        },
+                                        onMoveUp = {},
+                                        onMoveDown = {},
+                                        onToggleInlineSubtask = {},
+                                        onAddSubtask = {},
+                                        onToggleSubtask = { subId -> onToggleSubtask(task.id, subId) },
+                                        onPromoteSubtask = { subId -> onPromoteSubtask(task.id, subId) },
+                                        onMoveSubtask = { subIdx, delta -> onMoveSubtask(task.id, subIdx, delta) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -648,34 +671,39 @@ fun TasksScreen(
                         )
                     }
                 } else {
-                    val listsById = uiState.lists.associateBy { it.id }
-                    items(starredTasks, key = { it.id }) { task ->
-                        TaskCardItem(
-                            task = task,
-                            listName = listsById[task.listId]?.name,
-                            canReorder = false,
-                            canMoveUp = false,
-                            canMoveDown = false,
-                            isInlineSubtaskOpen = inlineSubtaskParentId == task.id,
-                            onOpenDetail = { onOpenTaskDetail(task) },
-                            onToggleComplete = {
-                                SlateHaptics.confirm(view)
-                                onToggleComplete(task.id)
-                            },
-                            onToggleStar = {
-                                SlateHaptics.tick(view)
-                                onToggleStar(task.id)
-                            },
-                            onMoveUp = {},
-                            onMoveDown = {},
-                            onToggleInlineSubtask = {
-                                inlineSubtaskParentId = if (inlineSubtaskParentId == task.id) null else task.id
-                            },
-                            onAddSubtask = { title -> onAddSubtask(task.id, title) },
-                            onToggleSubtask = { subId -> onToggleSubtask(task.id, subId) },
-                            onPromoteSubtask = { subId -> onPromoteSubtask(task.id, subId) },
-                            onMoveSubtask = { idx, delta -> onMoveSubtask(task.id, idx, delta) }
-                        )
+                    item(key = "starred_group") {
+                        val listsById = uiState.lists.associateBy { it.id }
+                        com.srm.academia.ui.components.GroupedListContainer {
+                            starredTasks.forEachIndexed { idx, task ->
+                                TaskCardItem(
+                                    task = task,
+                                    listName = listsById[task.listId]?.name,
+                                    canReorder = false,
+                                    canMoveUp = false,
+                                    canMoveDown = false,
+                                    isInlineSubtaskOpen = inlineSubtaskParentId == task.id,
+                                    showDivider = idx < starredTasks.lastIndex,
+                                    onOpenDetail = { onOpenTaskDetail(task) },
+                                    onToggleComplete = {
+                                        SlateHaptics.confirm(view)
+                                        onToggleComplete(task.id)
+                                    },
+                                    onToggleStar = {
+                                        SlateHaptics.tick(view)
+                                        onToggleStar(task.id)
+                                    },
+                                    onMoveUp = {},
+                                    onMoveDown = {},
+                                    onToggleInlineSubtask = {
+                                        inlineSubtaskParentId = if (inlineSubtaskParentId == task.id) null else task.id
+                                    },
+                                    onAddSubtask = { title -> onAddSubtask(task.id, title) },
+                                    onToggleSubtask = { subId -> onToggleSubtask(task.id, subId) },
+                                    onPromoteSubtask = { subId -> onPromoteSubtask(task.id, subId) },
+                                    onMoveSubtask = { subIdx, delta -> onMoveSubtask(task.id, subIdx, delta) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -694,44 +722,49 @@ fun TasksScreen(
                     val listsById = uiState.lists.associateBy { it.id }
                     upcomingGrouped.forEach { (bucket, bucketTasks) ->
                         item(key = "up_${bucket.name}") {
-                            Text(
-                                text = "${bucket.label} (${bucketTasks.size})",
-                                color = if (bucket == DeadlineBucket.OVERDUE) {
-                                    if (tokens.isDark) SemanticColors.LowRedText else SemanticColors.LowRedTextLight
-                                } else {
-                                    tokens.textSecondary
-                                },
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                modifier = Modifier.padding(top = 4.dp, start = 4.dp)
-                            )
-                        }
-                        items(bucketTasks, key = { "up_${it.id}" }) { task ->
-                            TaskCardItem(
-                                task = task,
-                                listName = listsById[task.listId]?.name,
-                                canReorder = false,
-                                canMoveUp = false,
-                                canMoveDown = false,
-                                isInlineSubtaskOpen = inlineSubtaskParentId == task.id,
-                                onOpenDetail = { onOpenTaskDetail(task) },
-                                onToggleComplete = {
-                                    SlateHaptics.confirm(view)
-                                    onToggleComplete(task.id)
-                                },
-                                onToggleStar = {
-                                    SlateHaptics.tick(view)
-                                    onToggleStar(task.id)
-                                },
-                                onMoveUp = {},
-                                onMoveDown = {},
-                                onToggleInlineSubtask = {
-                                    inlineSubtaskParentId = if (inlineSubtaskParentId == task.id) null else task.id
-                                },
-                                onAddSubtask = { title -> onAddSubtask(task.id, title) },
-                                onToggleSubtask = { subId -> onToggleSubtask(task.id, subId) },
-                                onPromoteSubtask = { subId -> onPromoteSubtask(task.id, subId) },
-                                onMoveSubtask = { idx, delta -> onMoveSubtask(task.id, idx, delta) }
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "${bucket.label} (${bucketTasks.size})",
+                                    color = if (bucket == DeadlineBucket.OVERDUE) {
+                                        if (tokens.isDark) SemanticColors.LowRedText else SemanticColors.LowRedTextLight
+                                    } else {
+                                        tokens.textSecondary
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    modifier = Modifier.padding(top = 4.dp, start = 4.dp)
+                                )
+                                com.srm.academia.ui.components.GroupedListContainer {
+                                    bucketTasks.forEachIndexed { idx, task ->
+                                        TaskCardItem(
+                                            task = task,
+                                            listName = listsById[task.listId]?.name,
+                                            canReorder = false,
+                                            canMoveUp = false,
+                                            canMoveDown = false,
+                                            isInlineSubtaskOpen = inlineSubtaskParentId == task.id,
+                                            showDivider = idx < bucketTasks.lastIndex,
+                                            onOpenDetail = { onOpenTaskDetail(task) },
+                                            onToggleComplete = {
+                                                SlateHaptics.confirm(view)
+                                                onToggleComplete(task.id)
+                                            },
+                                            onToggleStar = {
+                                                SlateHaptics.tick(view)
+                                                onToggleStar(task.id)
+                                            },
+                                            onMoveUp = {},
+                                            onMoveDown = {},
+                                            onToggleInlineSubtask = {
+                                                inlineSubtaskParentId = if (inlineSubtaskParentId == task.id) null else task.id
+                                            },
+                                            onAddSubtask = { title -> onAddSubtask(task.id, title) },
+                                            onToggleSubtask = { subId -> onToggleSubtask(task.id, subId) },
+                                            onPromoteSubtask = { subId -> onPromoteSubtask(task.id, subId) },
+                                            onMoveSubtask = { subIdx, delta -> onMoveSubtask(task.id, subIdx, delta) }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -757,6 +790,7 @@ private fun TaskCardItem(
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     isInlineSubtaskOpen: Boolean,
+    showDivider: Boolean = false,
     onOpenDetail: () -> Unit,
     onToggleComplete: () -> Unit,
     onToggleStar: () -> Unit,
@@ -779,21 +813,21 @@ private fun TaskCardItem(
     }
     var inlineSubtaskText by remember(task.id, isInlineSubtaskOpen) { mutableStateOf("") }
 
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 20.dp,
-        contentPadding = PaddingValues(14.dp),
-        onClick = onOpenDetail
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenDetail)
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = 0.78f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = 0.78f,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                )
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1032,6 +1066,13 @@ private fun TaskCardItem(
                 }
             }
         }
+        if (showDivider) {
+            androidx.compose.material3.HorizontalDivider(
+                thickness = 1.dp,
+                color = tokens.groupedDivider,
+                modifier = Modifier.padding(start = 48.dp)
+            )
+        }
     }
 }
 
@@ -1102,7 +1143,7 @@ private fun SubtaskRow(
             Spacer(modifier = Modifier.width(4.dp))
         }
         Icon(
-            imageVector = Icons.Rounded.DriveFileMove,
+            imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
             contentDescription = "Promote to main task",
             tint = tokens.accent.copy(alpha = 0.85f),
             modifier = Modifier

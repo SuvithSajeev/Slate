@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,6 +55,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,12 +63,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -85,6 +86,7 @@ import com.srm.academia.notifications.ClassNotificationScheduler
 import com.srm.academia.ui.components.FloatingPillNavBar
 import com.srm.academia.ui.components.LocalInAppLogoMode
 import com.srm.academia.ui.components.SlateLoadingScreen
+import com.srm.academia.ui.screens.AddAllowanceDialog
 import com.srm.academia.ui.screens.AddSplitBottomSheet
 import com.srm.academia.ui.screens.AttendanceScreen
 import com.srm.academia.ui.screens.BillReminderBottomSheet
@@ -111,6 +113,7 @@ import com.srm.academia.ui.screens.TaskDetailBottomSheet
 import com.srm.academia.ui.screens.TaskListNameDialog
 import com.srm.academia.ui.screens.TasksScreen
 import com.srm.academia.ui.theme.AppearanceMode
+import com.srm.academia.ui.theme.LocalSlateDockClearance
 import com.srm.academia.ui.theme.LocalSrmTokens
 import com.srm.academia.ui.theme.SrmAcademiaTheme
 import com.srm.academia.ui.theme.buildSurfaceTokens
@@ -203,6 +206,11 @@ class MainActivity : ComponentActivity() {
         pendingNavigationIntent.value = intent
     }
 
+    override fun onStop() {
+        super.onStop()
+        runCatching { android.webkit.CookieManager.getInstance().flush() }
+    }
+
     companion object {
         const val EXTRA_TARGET_MODULE = "extra_target_module"
         const val EXTRA_TARGET_PORTAL_TAB = "extra_target_portal_tab"
@@ -235,6 +243,9 @@ private fun SlateAppRoot(
                 Lifecycle.Event.ON_START -> {
                     portalViewModel.triggerOnStartAutoSyncIfNeeded()
                     portalViewModel.refreshFacultyDirectoryIfOpen()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    portalViewModel.onAppResume()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     portalViewModel.clearEphemeralFacultyDirectory()
@@ -339,45 +350,22 @@ private fun SlateAppRoot(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(tokens.canvasBackground)
-            .drawBehind {
-                val topAlpha = tokens.canvasGlowTop.alpha.coerceAtMost(0.16f)
-                if (topAlpha > 0f) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                tokens.canvasGlowTop.copy(alpha = topAlpha),
-                                tokens.canvasGlowMid,
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.55f, size.height * 0.08f),
-                            radius = size.width * 0.92f
-                        ),
-                        center = Offset(size.width * 0.55f, size.height * 0.08f),
-                        radius = size.width * 0.92f
-                    )
-                }
-                if (tokens.canvasGlowTop.alpha > 0f) {
-                    val bottomAlpha = (tokens.canvasGlowTop.alpha * 0.55f).coerceAtMost(0.09f)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                tokens.canvasGlowTop.copy(alpha = bottomAlpha),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.12f, size.height * 0.88f),
-                            radius = size.width * 0.72f
-                        ),
-                        center = Offset(size.width * 0.12f, size.height * 0.88f),
-                        radius = size.width * 0.72f
-                    )
-                }
-            }
-            .statusBarsPadding()
-    ) {
+    val density = LocalDensity.current
+    val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var dockRowHeightPx by remember { mutableIntStateOf(0) }
+    val dockClearance = if (dockRowHeightPx > 0) {
+        with(density) { dockRowHeightPx.toDp() } + navBarBottomPadding + 16.dp
+    } else {
+        72.dp + navBarBottomPadding
+    }
+
+    CompositionLocalProvider(LocalSlateDockClearance provides dockClearance) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(tokens.canvasBackground)
+                .statusBarsPadding()
+        ) {
         AnimatedContent(
             targetState = uiState.activeModule,
             transitionSpec = {
@@ -391,15 +379,24 @@ private fun SlateAppRoot(
             when (module) {
                 AppModule.PORTAL -> {
                     if (uiState.showProfileScreen) {
+                        val profileAttendancePct = com.srm.academia.domain.SrmCalculators.overallAttendancePercentage(uiState.snapshot.attendance)
+                        val profileProjectedSgpa = com.srm.academia.domain.SrmCalculators.projectedTrendSgpa(uiState.snapshot.marks)
+                        val profileCoursesCount = uiState.snapshot.marks.distinctBy {
+                            it.courseCode.trim().uppercase()
+                        }.size.coerceAtLeast(uiState.snapshot.attendance.size)
                         ProfileScreen(
                             profile = uiState.snapshot.profile,
                             isSampleData = uiState.snapshot.isSampleData,
                             themePreset = uiState.themePreset,
+                            attendancePct = profileAttendancePct,
+                            projectedSgpa = profileProjectedSgpa,
+                            coursesCount = profileCoursesCount,
                             onBack = { portalViewModel.setProfileScreenVisible(false) },
                             onOpenSync = portalViewModel::requestManualPortalSync,
                             onOpenSettings = { portalViewModel.setSettingsVisible(true) },
                             onNavigateHome = portalViewModel::navigateHome,
                             onLogoClick = { portalViewModel.setProfileScreenVisible(true) },
+                            onLogOut = { portalViewModel.signOutAndWipePortalData(openLogin = true) },
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -512,6 +509,8 @@ private fun SlateAppRoot(
                                 onMarkBillPaid = moneyViewModel::markBillReminderPaid,
                                 onOpenWalletSheet = moneyViewModel::openWalletSheet,
                                 onOpenBudgetDialog = moneyViewModel::openBudgetDialog,
+                                onOpenAddAllowance = moneyViewModel::openAllowanceDialog,
+                                onDeleteAllowance = moneyViewModel::deleteAllowance,
                                 onJumpToSplits = { moneyViewModel.selectTab(com.srm.academia.data.model.MoneyTab.SPLITS) },
                                 onJumpToLedger = { moneyViewModel.selectTab(com.srm.academia.data.model.MoneyTab.LEDGER) }
                             )
@@ -627,8 +626,8 @@ private fun SlateAppRoot(
             }
         }
 
-        // Deep floor fade matching active Appearance Mode spanning ~24.dp above dock down behind gesture bar
-        val floorColor = if (tokens.isDark) Color(0xFF000000) else tokens.canvasBackground
+        // Smooth floor gradient fade matching active canvas so scrolled content never collides behind the floating pill
+        val floorColor = tokens.bottomScrim
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -637,13 +636,13 @@ private fun SlateAppRoot(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(100.dp)
+                    .height(82.dp)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                floorColor.copy(alpha = 0.80f),
-                                floorColor.copy(alpha = 0.96f),
+                                floorColor.copy(alpha = 0.72f),
+                                floorColor.copy(alpha = 0.94f),
                                 floorColor
                             )
                         )
@@ -686,6 +685,7 @@ private fun SlateAppRoot(
             onSelectTasksTab = tasksViewModel::selectTab,
             onToggleModuleMenu = portalViewModel::toggleModuleMenu,
             onSelectModule = portalViewModel::selectModule,
+            onDockRowHeightPxChanged = { dockRowHeightPx = it },
             modifier = Modifier.align(Alignment.BottomCenter)
         )
 
@@ -700,6 +700,7 @@ private fun SlateAppRoot(
                 statusSubtitle = "Syncing offline vault..."
             )
         }
+    }
     }
 
     // Global Settings Sheet
@@ -717,6 +718,7 @@ private fun SlateAppRoot(
             onToggleOngoingClassNotification = portalViewModel::setOngoingClassNotificationEnabled,
             onToggleAttendanceUpdates = portalViewModel::setAttendanceUpdatesEnabled,
             onToggleTaskMoneyDeadlines = portalViewModel::setTaskMoneyDeadlinesEnabled,
+            onToggleBackgroundKeepAlive = portalViewModel::setBackgroundKeepAliveEnabled,
             onNotificationPermissionGranted = portalViewModel::onNotificationPermissionGranted,
             onSendTestClassNotification = portalViewModel::sendTestClassNotification,
             onSaveSemesterStartDate = portalViewModel::setSemesterStartDate,
@@ -736,6 +738,8 @@ private fun SlateAppRoot(
                 portalViewModel.openPermissionsOnboarding()
             },
             onSignOutAndWipe = portalViewModel::signOutAndWipePortalData,
+            onResetMoneyData = moneyViewModel::resetMoneyData,
+            onResetTasksData = tasksViewModel::resetTasksData,
             onResetSample = {
                 portalViewModel.resetToSampleData()
                 portalViewModel.setSettingsVisible(false)
@@ -747,14 +751,26 @@ private fun SlateAppRoot(
         val savedCreds = portalViewModel.getSavedPortalCredentials()
         LoginSyncDialog(
             initialRegisterId = uiState.lastEmail,
+            emailHint = uiState.lastPortalEmailHint.ifBlank { uiState.snapshot.profile.email },
             savedPortalCredentials = savedCreds,
             customApiBaseUrl = uiState.customApiBaseUrl,
+            portalBackendMode = uiState.portalBackendMode,
+            isSessionExpired = uiState.isSessionExpired,
+            captchaImageBytes = uiState.captchaImageBytes,
+            isLoadingCaptcha = uiState.isLoadingCaptcha,
+            captchaError = uiState.captchaError,
             syncState = uiState.syncState,
             onDismiss = { portalViewModel.setLoginDialogVisible(false) },
+            onLoadCaptcha = portalViewModel::loadPortalCaptcha,
+            onClearSyncError = portalViewModel::clearSyncStateError,
             onCapturePortalCredentials = portalViewModel::savePortalCredentials,
             onSyncCustomApi = { id, pwd -> portalViewModel.syncWithApi(id, pwd) },
+            onSubmitStudentPortalCaptcha = { id, pwd, captcha ->
+                portalViewModel.syncWithApi(id, pwd, captchaText = captcha, customApiUrlOverride = "")
+            },
             onPortalSyncing = portalViewModel::setPortalSyncing,
             onPortalSyncError = portalViewModel::setPortalSyncError,
+            onAuthenticatedSnapshot = portalViewModel::applyAuthenticatedSnapshot,
             onAuthenticatedPortalData = { id, cookies, home, prof, att, marks, tt ->
                 portalViewModel.syncWithAuthenticatedPortal(
                     registerOrNetId = id,
@@ -858,6 +874,13 @@ private fun SlateAppRoot(
             currentBudget = moneyState.monthlyBudget,
             onDismiss = moneyViewModel::dismissBudgetDialog,
             onSave = moneyViewModel::saveMonthlyBudget
+        )
+    }
+
+    if (moneyState.showAllowanceDialog) {
+        AddAllowanceDialog(
+            onDismiss = moneyViewModel::dismissAllowanceDialog,
+            onSave = moneyViewModel::addAllowance
         )
     }
 

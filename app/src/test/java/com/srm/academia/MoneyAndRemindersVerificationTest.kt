@@ -1,5 +1,7 @@
 package com.srm.academia
 
+import com.srm.academia.data.local.SlateVaultCodec
+import com.srm.academia.data.model.AllowanceEntry
 import com.srm.academia.data.model.BillRecurrence
 import com.srm.academia.data.model.BillReminderItem
 import com.srm.academia.data.model.ExpenseCategory
@@ -140,5 +142,45 @@ class MoneyAndRemindersVerificationTest {
         assertEquals(150.0, snap.totalIOwe, 0.001)
         assertEquals("Aarav", snap.topCollectFriends.first().name)
         assertEquals("Rohan", snap.topPayFriends.first().name)
+    }
+
+    @Test
+    fun allowance_creditsRevertsAndVaultRoundtripWork() {
+        val base = WalletBalances(upiBalance = 500.0, cashBalance = 200.0)
+        val dec1 = MoneyEngine.dateStartMillis(LocalDate.of(2026, 12, 1), zone)
+        val entry = AllowanceEntry(
+            id = "alw_1",
+            amount = 5000.0,
+            dateSentMillis = dec1,
+            paymentMode = PaymentMode.UPI,
+            note = "Mom Monthly Transfer",
+            creditedToWallet = true,
+            createdAt = 10_000L
+        )
+
+        val credited = MoneyEngine.applyAllowanceToWallets(base, entry)
+        assertEquals(5500.0, credited.upiBalance, 0.001)
+        assertEquals(200.0, credited.cashBalance, 0.001)
+
+        val reverted = MoneyEngine.revertAllowanceFromWallets(credited, entry)
+        assertEquals(500.0, reverted.upiBalance, 0.001)
+
+        val encoded = SlateVaultCodec.toMoneyStoreJson(
+            expenses = emptyList(),
+            splits = emptyList(),
+            billReminders = emptyList(),
+            wallets = credited,
+            monthlyBudget = null,
+            allowances = listOf(entry)
+        )
+        val decoded = SlateVaultCodec.parseMoneyStoreJson(encoded)
+        assertNotNull(decoded)
+        assertEquals(1, decoded!!.allowances.size)
+        val roundtrip = with(SlateVaultCodec) { decoded.allowances.first().toDomain() }
+        assertNotNull(roundtrip)
+        assertEquals(5000.0, roundtrip!!.amount, 0.001)
+        assertEquals(PaymentMode.UPI, roundtrip.paymentMode)
+        assertEquals("Mom Monthly Transfer", roundtrip.note)
+        assertEquals(dec1, roundtrip.dateSentMillis)
     }
 }

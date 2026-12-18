@@ -65,6 +65,18 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = TasksRepository.getInstance(application)
     private val debounceGate = ActionDebounceGate(windowMs = 350L)
 
+    fun resetTasksData() {
+        repository.resetAllData()
+        activeTabFlow.value = TasksTab.MY_TASKS
+        isCompletedExpandedFlow.value = false
+        editingTaskFlow.value = null
+        isQuickCreateSheetOpenFlow.value = false
+        preselectedDueDateMillisFlow.value = null
+        isNewListDialogOpenFlow.value = false
+        renamingListFlow.value = null
+        undoStateFlow.value = null
+    }
+
     private val activeTabFlow = MutableStateFlow(TasksTab.MY_TASKS)
     private val isCompletedExpandedFlow = MutableStateFlow(false)
     private val editingTaskFlow = MutableStateFlow<TaskItem?>(null)

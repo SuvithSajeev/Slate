@@ -5,7 +5,6 @@
  */
 package com.srm.academia.ui.components
 
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -37,22 +36,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CurrencyRupee
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Star
@@ -64,7 +61,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -73,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.srm.academia.data.model.AppModule
@@ -80,6 +77,7 @@ import com.srm.academia.data.model.AppTab
 import com.srm.academia.data.model.MoneyTab
 import com.srm.academia.data.model.TasksTab
 import com.srm.academia.ui.haptics.SlateHaptics
+import com.srm.academia.ui.theme.LocalSlateLayoutTokens
 import com.srm.academia.ui.theme.LocalSrmTokens
 import kotlinx.coroutines.delay
 
@@ -106,7 +104,7 @@ private fun AppTab.dockLabel(): String = when (this) {
 
 private fun MoneyTab.icon(): ImageVector = when (this) {
     MoneyTab.OVERVIEW -> Icons.Rounded.AccountBalanceWallet
-    MoneyTab.LEDGER -> Icons.Rounded.ReceiptLong
+    MoneyTab.LEDGER -> Icons.AutoMirrored.Rounded.ReceiptLong
     MoneyTab.SPLITS -> Icons.Rounded.Group
 }
 
@@ -127,39 +125,27 @@ private fun FrostedDockSurface(
 ) {
     val tokens = LocalSrmTokens.current
     val effectiveFill = fillColor ?: tokens.navPillBackground
-    val effectiveBorderBrush = borderBrush ?: Brush.verticalGradient(
-        colors = listOf(
-            borderColor ?: tokens.cardBorder,
-            borderColor ?: tokens.subtleBorder
-        )
-    )
+    val borderMod = if (borderColor != null && borderColor != Color.Transparent) {
+        Modifier.border(1.dp, borderColor, shape)
+    } else if (borderBrush != null) {
+        Modifier.border(1.dp, borderBrush, shape)
+    } else {
+        Modifier
+    }
     Box(
         modifier = modifier
             .shadow(
-                elevation = if (tokens.isDark) 18.dp else 12.dp,
+                elevation = if (tokens.isDark) 8.dp else 10.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.10f),
-                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.08f),
+                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.35f else 0.14f),
+                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.35f else 0.12f),
                 clip = false
             )
             .clip(shape)
-            .border(1.dp, effectiveBorderBrush, shape)
-    ) {
-        // Frosted liquid glass layer blurred on Android 12+ behind crisp foreground icons
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(effectiveFill)
-                .then(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        Modifier.blur(20.dp)
-                    } else {
-                        Modifier
-                    }
-                )
-        )
-        content()
-    }
+            .background(effectiveFill)
+            .then(borderMod),
+        content = content
+    )
 }
 
 @Composable
@@ -174,18 +160,21 @@ fun FloatingPillNavBar(
     onSelectTasksTab: (TasksTab) -> Unit,
     onToggleModuleMenu: () -> Unit,
     onSelectModule: (AppModule) -> Unit,
+    onDockRowHeightPxChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalSrmTokens.current
+    val layout = LocalSlateLayoutTokens.current
     val view = LocalView.current
     val isCompactModule = DockLayoutPolicy.isCompactPillModule(activeModule)
+    val dockRowHeight = 56.dp
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp)
-            .padding(bottom = 14.dp),
+            .padding(horizontal = layout.screenHorizontalPadding)
+            .padding(bottom = 10.dp),
         horizontalAlignment = Alignment.End
     ) {
         // Staggered vertical stack of 62.dp logo-only circular module switcher buttons
@@ -253,7 +242,9 @@ fun FloatingPillNavBar(
         // Split Dock: Full-width for 5-tab Portal; Tight Left-Aligned wrapContentWidth for 3-tab Tasks/Money
         // Right 62.dp circular 4-square mode switcher stays fixed on the right.
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { onDockRowHeightPxChanged(it.height) },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -263,7 +254,7 @@ fun FloatingPillNavBar(
                 modifier = if (isCompactModule) {
                     Modifier
                         .wrapContentWidth(Alignment.Start)
-                        .height(62.dp)
+                        .height(dockRowHeight)
                         .animateContentSize(
                             animationSpec = spring(
                                 dampingRatio = 0.78f,
@@ -274,7 +265,7 @@ fun FloatingPillNavBar(
                     Modifier
                         .weight(1f)
                         .padding(end = 10.dp)
-                        .height(62.dp)
+                        .height(dockRowHeight)
                         .animateContentSize(
                             animationSpec = spring(
                                 dampingRatio = 0.78f,
@@ -286,12 +277,12 @@ fun FloatingPillNavBar(
                 Row(
                     modifier = if (isCompactModule) {
                         Modifier
-                            .height(62.dp)
-                            .padding(horizontal = 10.dp)
+                            .height(dockRowHeight)
+                            .padding(horizontal = 8.dp)
                     } else {
                         Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 8.dp)
+                            .padding(horizontal = 6.dp)
                     },
                     horizontalArrangement = if (isCompactModule) {
                         Arrangement.spacedBy(8.dp)
@@ -354,13 +345,14 @@ fun FloatingPillNavBar(
                 shape = CircleShape,
                 modifier = Modifier
                     .bouncyPress(enabled = true)
-                    .size(62.dp)
+                    .size(dockRowHeight)
                     .clickable(
                         interactionSource = switcherInteraction,
                         indication = null,
                         onClick = onToggleModuleMenu
                     ),
-                borderColor = if (isModuleMenuOpen) tokens.accent.copy(alpha = 0.65f) else tokens.navDockBorder
+                fillColor = if (isModuleMenuOpen) tokens.activePillBg else tokens.navPillBackground,
+                borderColor = if (isModuleMenuOpen) tokens.activePillBg else tokens.navDockBorder
             ) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -369,8 +361,14 @@ fun FloatingPillNavBar(
                     Icon(
                         imageVector = Icons.Rounded.GridView,
                         contentDescription = if (isModuleMenuOpen) "Close Modes Menu" else "Switch Mode",
-                        tint = if (isModuleMenuOpen) tokens.accent else tokens.textPrimary,
-                        modifier = Modifier.size(24.dp)
+                        tint = if (isModuleMenuOpen) {
+                            tokens.activePillFg
+                        } else if (tokens.isDark) {
+                            tokens.textPrimary
+                        } else {
+                            Color.White
+                        },
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -386,22 +384,20 @@ private fun DockTabIconButton(
     onClick: () -> Unit
 ) {
     val tokens = LocalSrmTokens.current
+    val activeBgTarget = if (tokens.isDark) tokens.activePillBg else Color.White
+    val activeFgTarget = if (tokens.isDark) tokens.activePillFg else Color(0xFF09090D)
     val itemTint by animateColorAsState(
-        targetValue = if (isSelected) tokens.accent else tokens.navInactiveTint,
+        targetValue = if (isSelected) activeFgTarget else tokens.navInactiveTint,
         animationSpec = tween(180),
         label = "dockTint"
     )
     val backdropColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            tokens.accent.copy(alpha = 0.22f)
-        } else {
-            Color.Transparent
-        },
+        targetValue = if (isSelected) activeBgTarget else Color.Transparent,
         animationSpec = tween(180),
         label = "dockBackdrop"
     )
     val scale by animateFloatAsState(
-        targetValue = if (isSelected) 1.05f else 1f,
+        targetValue = if (isSelected) 1.04f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "dockScale"
     )
@@ -414,17 +410,6 @@ private fun DockTabIconButton(
             .scale(scale)
             .clip(CircleShape)
             .background(backdropColor)
-            .then(
-                if (isSelected) {
-                    Modifier.border(
-                        1.dp,
-                        tokens.accent.copy(alpha = 0.42f),
-                        CircleShape
-                    )
-                } else {
-                    Modifier
-                }
-            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -436,7 +421,7 @@ private fun DockTabIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = itemTint,
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(21.dp)
         )
     }
 }
@@ -480,12 +465,15 @@ private fun StaggeredModuleCircle(
     }
 
     val circleInteraction = remember { MutableInteractionSource() }
+    val activeBg = if (tokens.isDark) tokens.activePillBg else Color.White
+    val activeFg = if (tokens.isDark) tokens.activePillFg else Color(0xFF09090D)
     FrostedDockSurface(
         shape = CircleShape,
-        borderBrush = specularBrush,
+        fillColor = if (isActive) activeBg else tokens.navPillBackground,
+        borderColor = if (isActive) activeBg else tokens.navDockBorder,
         modifier = Modifier
             .bouncyPress(enabled = true)
-            .size(62.dp)
+            .size(56.dp)
             .graphicsLayer {
                 alpha = slideProgress.value.coerceIn(0f, 1f)
                 translationY = (1f - slideProgress.value) * 32.dp.toPx()
@@ -497,19 +485,14 @@ private fun StaggeredModuleCircle(
             )
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (isActive) Modifier.background(tokens.accent.copy(alpha = 0.16f))
-                    else Modifier
-                ),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = if (isActive) tokens.accent else tokens.textPrimary,
-                modifier = Modifier.size(26.dp)
+                tint = if (isActive) activeFg else Color.White,
+                modifier = Modifier.size(24.dp)
             )
         }
     }

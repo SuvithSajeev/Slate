@@ -34,7 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Schedule
@@ -75,6 +75,7 @@ import com.srm.academia.ui.components.OpaqueModalTokens
 import com.srm.academia.ui.components.PillTone
 import com.srm.academia.ui.components.SlateDisclaimerCaption
 import com.srm.academia.ui.components.SlateMorphLoader
+import com.srm.academia.ui.components.SlateTopBarTitle
 import com.srm.academia.ui.components.StatusPill
 import com.srm.academia.ui.haptics.SlateHaptics
 import com.srm.academia.ui.theme.LocalSrmTokens
@@ -108,8 +109,8 @@ fun FacultyFinderDialog(
         }
     }
 
-    val fieldFill = if (tokens.isDark) OpaqueModalTokens.DarkFieldFill else OpaqueModalTokens.LightFieldFill
-    val cardBorder = if (tokens.isDark) OpaqueModalTokens.DarkBorder else OpaqueModalTokens.LightBorder
+    val fieldFill = tokens.modalFieldFill
+    val cardBorder = androidx.compose.ui.graphics.Color.Transparent
 
     Dialog(
         onDismissRequest = {
@@ -181,12 +182,11 @@ fun FacultyFinderDialog(
                             }
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (selectedFaculty != null) "Faculty Details" else "SRM Faculty Finder",
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            SlateTopBarTitle(
+                                title = if (selectedFaculty != null) "Faculty Details" else "SRM Faculty Finder",
                                 color = tokens.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                maxFontSp = 18f,
+                                minFontSp = 13f
                             )
                             Text(
                                 text = buildString {
@@ -631,7 +631,7 @@ private fun FacultyDetailCard(
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "Open Official SRMIST Profile",

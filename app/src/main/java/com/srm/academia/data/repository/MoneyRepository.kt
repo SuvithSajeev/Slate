@@ -9,6 +9,7 @@ import android.content.Context
 import com.srm.academia.data.local.SlateUnifiedVaultPayload
 import com.srm.academia.data.local.SlateVaultCodec
 import com.srm.academia.data.local.SlateVaultStorage
+import com.srm.academia.data.model.AllowanceEntry
 import com.srm.academia.data.model.BillRecurrence
 import com.srm.academia.data.model.BillReminderItem
 import com.srm.academia.data.model.ExpenseCategory
@@ -55,6 +56,9 @@ class MoneyRepository(context: Context) {
     private val _walletBalancesFlow = MutableStateFlow(loadWalletBalances())
     val walletBalancesFlow: StateFlow<WalletBalances> = _walletBalancesFlow.asStateFlow()
 
+    private val _allowancesFlow = MutableStateFlow(loadAllowances())
+    val allowancesFlow: StateFlow<List<AllowanceEntry>> = _allowancesFlow.asStateFlow()
+
     fun setWalletBalances(upiBalance: Double, cashBalance: Double) {
         val next = WalletBalances(
             upiBalance = SlateVaultSanitizer.sanitizeWalletBalance(upiBalance),
@@ -71,6 +75,40 @@ class MoneyRepository(context: Context) {
         _walletBalancesFlow.value = next
         saveWalletBalances(next)
         SlateWidgetUpdater.updateAll(appContext)
+    }
+
+    @Synchronized
+    fun addAllowance(entry: AllowanceEntry) {
+        val safeAmount = SlateVaultSanitizer.sanitizeMoneyAmount(entry.amount) ?: return
+        val cleanEntry = entry.copy(
+            amount = safeAmount,
+            note = SlateVaultSanitizer.sanitizeText(entry.note, 160).ifBlank { "Monthly Allowance" }
+        )
+        val nextWallets = MoneyEngine.applyAllowanceToWallets(_walletBalancesFlow.value, cleanEntry)
+        if (nextWallets != _walletBalancesFlow.value) {
+            _walletBalancesFlow.value = nextWallets
+            saveWalletBalances(nextWallets)
+        }
+        val updated = (_allowancesFlow.value.filterNot { it.id == cleanEntry.id } + cleanEntry)
+            .sortedWith(compareByDescending<AllowanceEntry> { it.dateSentMillis }.thenByDescending { it.createdAt })
+        _allowancesFlow.value = updated
+        saveAllowances(updated)
+        SlateWidgetUpdater.updateAll(appContext)
+    }
+
+    @Synchronized
+    fun deleteAllowance(id: String): AllowanceEntry? {
+        val target = _allowancesFlow.value.firstOrNull { it.id == id } ?: return null
+        val nextWallets = MoneyEngine.revertAllowanceFromWallets(_walletBalancesFlow.value, target)
+        if (nextWallets != _walletBalancesFlow.value) {
+            _walletBalancesFlow.value = nextWallets
+            saveWalletBalances(nextWallets)
+        }
+        val updated = _allowancesFlow.value.filterNot { it.id == id }
+        _allowancesFlow.value = updated
+        saveAllowances(updated)
+        SlateWidgetUpdater.updateAll(appContext)
+        return target
     }
 
     @Synchronized
@@ -453,19 +491,72 @@ class MoneyRepository(context: Context) {
         SlateVaultStorage.scheduleMirrorFullVault(appContext)
     }
 
+    private fun loadAllowances(): List<AllowanceEntry> {
+        val fromVault = initialPayload?.allowances
+            ?.mapNotNull { with(SlateVaultCodec) { it.toDomain() } }
+            ?.sortedWith(compareByDescending<AllowanceEntry> { it.dateSentMillis }.thenByDescending { it.createdAt })
+        if (fromVault != null && fromVault.isNotEmpty()) return fromVault
+
+        val raw = prefs.getString(KEY_ALLOWANCES, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val id = obj.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val amount = obj.optDouble("amount", -1.0)
+                if (amount.isNaN() || amount <= 0.0) return@mapNotNull null
+                val mode = runCatching {
+                    PaymentMode.valueOf(obj.optString("paymentMode", PaymentMode.UPI.name))
+                }.getOrDefault(PaymentMode.UPI)
+                AllowanceEntry(
+                    id = id,
+                    amount = amount,
+                    dateSentMillis = obj.optLong("dateSentMillis", System.currentTimeMillis()),
+                    paymentMode = mode,
+                    note = obj.optString("note", "Monthly Allowance").ifBlank { "Monthly Allowance" },
+                    creditedToWallet = obj.optBoolean("creditedToWallet", true),
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                )
+            }.sortedWith(compareByDescending<AllowanceEntry> { it.dateSentMillis }.thenByDescending { it.createdAt })
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveAllowances(items: List<AllowanceEntry>) {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("amount", item.amount)
+                    put("dateSentMillis", item.dateSentMillis)
+                    put("paymentMode", item.paymentMode.name)
+                    put("note", item.note)
+                    put("creditedToWallet", item.creditedToWallet)
+                    put("createdAt", item.createdAt)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_ALLOWANCES, arr.toString()).commit()
+        persistAtomicSnapshot(allowancesOverride = items)
+        SlateVaultStorage.scheduleMirrorFullVault(appContext)
+    }
+
     private fun persistAtomicSnapshot(
         expensesOverride: List<ExpenseItem> = _expensesFlow.value,
         splitsOverride: List<SplitItem> = _splitsFlow.value,
         remindersOverride: List<BillReminderItem> = _billRemindersFlow.value,
         walletsOverride: WalletBalances = _walletBalancesFlow.value,
-        budgetOverride: Double? = _monthlyBudgetFlow.value
+        budgetOverride: Double? = _monthlyBudgetFlow.value,
+        allowancesOverride: List<AllowanceEntry> = _allowancesFlow.value
     ) {
         val json = SlateVaultCodec.toMoneyStoreJson(
             expenses = expensesOverride,
             splits = splitsOverride,
             billReminders = remindersOverride,
             wallets = walletsOverride,
-            monthlyBudget = budgetOverride
+            monthlyBudget = budgetOverride,
+            allowances = allowancesOverride
         )
         atomicStore.writeAtomic(SlateVaultStorage.STORE_MONEY, json)
     }
@@ -485,6 +576,9 @@ class MoneyRepository(context: Context) {
             cashBalance = SlateVaultSanitizer.sanitizeWalletBalance(payload.cashBalance)
         )
         val budget = payload.monthlyBudget?.let { SlateVaultSanitizer.sanitizeMoneyAmount(it) }
+        val allowances = payload.allowances
+            .mapNotNull { with(SlateVaultCodec) { it.toDomain() } }
+            .sortedWith(compareByDescending<AllowanceEntry> { it.dateSentMillis }.thenByDescending { it.createdAt })
 
         val expArr = JSONArray()
         expenses.forEach { item ->
@@ -547,12 +641,27 @@ class MoneyRepository(context: Context) {
             put("upi", wallets.upiBalance)
             put("cash", wallets.cashBalance)
         }
+        val allowanceArr = JSONArray()
+        allowances.forEach { item ->
+            allowanceArr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("amount", item.amount)
+                    put("dateSentMillis", item.dateSentMillis)
+                    put("paymentMode", item.paymentMode.name)
+                    put("note", item.note)
+                    put("creditedToWallet", item.creditedToWallet)
+                    put("createdAt", item.createdAt)
+                }
+            )
+        }
 
         val editor = prefs.edit()
             .putString(KEY_EXPENSES, expArr.toString())
             .putString(KEY_SPLITS, splitsArr.toString())
             .putString(KEY_BILL_REMINDERS, remArr.toString())
             .putString(KEY_WALLET_BALANCES, walletObj.toString())
+            .putString(KEY_ALLOWANCES, allowanceArr.toString())
         if (budget == null) {
             editor.remove(KEY_MONTHLY_BUDGET)
         } else {
@@ -565,14 +674,38 @@ class MoneyRepository(context: Context) {
         _billRemindersFlow.value = reminders
         _walletBalancesFlow.value = wallets
         _monthlyBudgetFlow.value = budget
+        _allowancesFlow.value = allowances
 
         persistAtomicSnapshot(
             expensesOverride = expenses,
             splitsOverride = splits,
             remindersOverride = reminders,
             walletsOverride = wallets,
-            budgetOverride = budget
+            budgetOverride = budget,
+            allowancesOverride = allowances
         )
+    }
+
+    @Synchronized
+    fun resetAllData() {
+        prefs.edit().clear().commit()
+        val zeroWallets = WalletBalances(upiBalance = 0.0, cashBalance = 0.0)
+        _expensesFlow.value = emptyList()
+        _splitsFlow.value = emptyList()
+        _billRemindersFlow.value = emptyList()
+        _walletBalancesFlow.value = zeroWallets
+        _monthlyBudgetFlow.value = null
+        _allowancesFlow.value = emptyList()
+        persistAtomicSnapshot(
+            expensesOverride = emptyList(),
+            splitsOverride = emptyList(),
+            remindersOverride = emptyList(),
+            walletsOverride = zeroWallets,
+            budgetOverride = null,
+            allowancesOverride = emptyList()
+        )
+        SlateVaultStorage.scheduleMirrorFullVault(appContext)
+        SlateWidgetUpdater.updateAll(appContext)
     }
 
     companion object {
@@ -582,6 +715,7 @@ class MoneyRepository(context: Context) {
         private const val KEY_MONTHLY_BUDGET = "monthly_budget"
         private const val KEY_BILL_REMINDERS = "bill_reminders_json"
         private const val KEY_WALLET_BALANCES = "wallet_balances_json"
+        private const val KEY_ALLOWANCES = "allowances_json"
 
         @Volatile
         private var INSTANCE: MoneyRepository? = null

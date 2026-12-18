@@ -7,6 +7,7 @@ package com.srm.academia.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
@@ -24,6 +25,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,11 +41,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -71,9 +75,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,8 +99,20 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.srm.academia.data.model.SyncState
 import com.srm.academia.data.remote.configureSrmPortalSsl
+import com.srm.academia.data.local.PersistentPortalCookieJar
 import com.srm.academia.data.local.PortalCookieHeaderMerger
+import com.srm.academia.data.local.PortalBackendMode
+import com.srm.academia.data.local.PortalSessionStore
+import com.srm.academia.data.local.PreferencesManager
+import com.srm.academia.data.model.AcademiaSnapshot
+import com.srm.academia.data.remote.ManualCaptchaRequiredException
+import com.srm.academia.data.remote.ScrapeOutcome
+import com.srm.academia.data.remote.SrmAcademiaScraper
+import com.srm.academia.data.remote.ZohoAcademiaScraper
+import com.srm.academia.data.remote.ZohoChallengeRequiredException
 import com.srm.academia.domain.PortalUrlSecurity
+import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.srm.academia.ui.components.CircleGlassIconButton
 import com.srm.academia.ui.components.GlassCard
 import com.srm.academia.ui.components.OpaqueDialogContainer
@@ -108,6 +132,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -115,6 +140,38 @@ private const val PORTAL_ROOT_URL = "https://sp.srmist.edu.in/"
 private const val PORTAL_ENTRY_URL = "https://sp.srmist.edu.in/srmiststudentportal/"
 private const val PORTAL_HOME_URL = "https://sp.srmist.edu.in/srmiststudentportal/students/template/HRDSystem.jsp"
 private const val PORTAL_LOGIN_URL = "https://sp.srmist.edu.in/srmiststudentportal/students/loginManager/youLogin.jsp"
+
+private val GOOGLE_AUTH_HOST_REGEX = Regex(
+    """^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*google\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})$"""
+)
+private val GSTATIC_OR_GOOGLEUSERCONTENT_REGEX = Regex(
+    """^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*(?:gstatic\.com|googleusercontent\.com)$"""
+)
+
+internal fun isTrustedGoogleAuthUrl(rawUrl: String?): Boolean {
+    val candidate = rawUrl?.trim().orEmpty()
+    if (candidate.isEmpty() || candidate.length > 2048) return false
+    if (candidate.contains('\u0000') || candidate.any { it.isISOControl() }) return false
+    val uri = runCatching { URI(candidate) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    if (!uri.rawUserInfo.isNullOrEmpty() || !uri.userInfo.isNullOrEmpty()) return false
+    val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+    if (host.isEmpty() || host.contains("..")) return false
+    return GOOGLE_AUTH_HOST_REGEX.matches(host) ||
+        GSTATIC_OR_GOOGLEUSERCONTENT_REGEX.matches(host) ||
+        host == "accounts.youtube.com"
+}
+
+internal fun redactUrlForDisplay(rawUrl: String?): String {
+    val candidate = rawUrl?.trim().orEmpty()
+    if (candidate.isEmpty()) return ""
+    val uri = runCatching { URI(candidate) }.getOrNull()
+    if (uri != null && !uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) {
+        val path = uri.rawPath?.takeIf { it.isNotBlank() } ?: "/"
+        return "${uri.scheme.lowercase()}://${uri.host.lowercase()}$path"
+    }
+    return candidate.substringBefore('?').substringBefore('#')
+}
 private const val PORTAL_CHROME_UA =
     "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
@@ -198,14 +255,10 @@ private class PortalInMemoryCookieJar : CookieJar {
     }
 }
 
-private fun isLoginDocumentRequest(request: WebResourceRequest?): Boolean {
-    if (request == null || !request.method.equals("GET", ignoreCase = true)) return false
-    val uri = request.url ?: return false
-    val host = uri.host.orEmpty()
-    if (!host.equals("sp.srmist.edu.in", ignoreCase = true)) return false
-    val path = uri.path.orEmpty()
-    return path.endsWith("youLogin.jsp", ignoreCase = true) ||
-        uri.toString().contains("youLogin.jsp", ignoreCase = true)
+private fun isLoginDocumentRequest(@Suppress("UNUSED_PARAMETER") request: WebResourceRequest?): Boolean {
+    // Never intercept youLogin.jsp via OkHttp so native GIS (Google Workspace), WAF cookies,
+    // X-Frame-Options, Referrer-Policy, and CSP nonces stay completely untouched.
+    return false
 }
 
 private fun isCaptchaImageRequest(request: WebResourceRequest?): Boolean {
@@ -298,7 +351,7 @@ private fun fetchPortalResourceViaOkHttp(
                     .trim()
                     .take(100)
                 val detail = buildString {
-                    append("HTTP ${resp.code} at $url")
+                    append("HTTP ${resp.code} at ${redactUrlForDisplay(url)}")
                     if (snippet.isNotBlank()) append(" • $snippet")
                 }
                 onNon200OrError(detail)
@@ -327,7 +380,7 @@ private fun fetchPortalResourceViaOkHttp(
     } catch (e: Exception) {
         val msg = e.message?.replace(Regex("\\s+"), " ")?.trim()?.take(100).orEmpty()
         val label = if (isDocument) "Login page error" else "CAPTCHA error"
-        onNon200OrError("$label at $url${if (msg.isNotBlank()) " • $msg" else ""}")
+        onNon200OrError("$label at ${redactUrlForDisplay(url)}${if (msg.isNotBlank()) " • $msg" else ""}")
         val errBytes = msg.toByteArray(Charsets.UTF_8)
         WebResourceResponse(
             "text/plain",
@@ -390,17 +443,33 @@ private class PortalJsBridge(
     }
 }
 
+private enum class LoginPortalSurface {
+    ACADEMIA,
+    MANUAL_CAPTCHA,
+    WEBVIEW
+}
+
 @Composable
 fun LoginSyncDialog(
     initialRegisterId: String,
+    emailHint: String = "",
     savedPortalCredentials: Pair<String, String> = "" to "",
     customApiBaseUrl: String,
+    portalBackendMode: PortalBackendMode = PortalBackendMode.AUTO,
+    isSessionExpired: Boolean = false,
+    captchaImageBytes: ByteArray? = null,
+    isLoadingCaptcha: Boolean = false,
+    captchaError: String? = null,
     syncState: SyncState,
     onDismiss: () -> Unit,
+    onLoadCaptcha: (refresh: Boolean) -> Unit = {},
+    onClearSyncError: () -> Unit = {},
     onCapturePortalCredentials: (netId: String, password: String) -> Unit = { _, _ -> },
     onSyncCustomApi: (registerOrNetId: String, password: String) -> Unit,
+    onSubmitStudentPortalCaptcha: (registerOrNetId: String, password: String, captchaText: String) -> Unit = { _, _, _ -> },
     onPortalSyncing: (String) -> Unit,
     onPortalSyncError: (String) -> Unit,
+    onAuthenticatedSnapshot: (loginId: String, snapshot: AcademiaSnapshot) -> Unit = { _, _ -> },
     onAuthenticatedPortalData: (
         registerOrNetId: String,
         cookieHeader: String,
@@ -424,16 +493,625 @@ fun LoginSyncDialog(
             onOpenJsonImport = onOpenJsonImport
         )
     } else {
-        VisibleStudentPortalDialog(
-            fallbackRegisterId = initialRegisterId,
-            savedPortalCredentials = savedPortalCredentials,
-            syncState = syncState,
-            onDismiss = onDismiss,
-            onCapturePortalCredentials = onCapturePortalCredentials,
-            onPortalSyncing = onPortalSyncing,
-            onPortalSyncError = onPortalSyncError,
-            onAuthenticatedPortalData = onAuthenticatedPortalData
+        var surfaceMode by remember(portalBackendMode) {
+            mutableStateOf(
+                if (portalBackendMode == PortalBackendMode.STUDENT_PORTAL) {
+                    LoginPortalSurface.WEBVIEW
+                } else {
+                    LoginPortalSurface.ACADEMIA
+                }
+            )
+        }
+        when (surfaceMode) {
+            LoginPortalSurface.MANUAL_CAPTCHA -> {
+                ManualStudentPortalCaptchaDialog(
+                    initialRegisterId = initialRegisterId,
+                    savedPortalCredentials = savedPortalCredentials,
+                    isSessionExpired = isSessionExpired,
+                    captchaImageBytes = captchaImageBytes,
+                    isLoadingCaptcha = isLoadingCaptcha,
+                    captchaError = captchaError,
+                    syncState = syncState,
+                    onDismiss = onDismiss,
+                    onLoadCaptcha = onLoadCaptcha,
+                    onClearSyncError = onClearSyncError,
+                    onSubmit = onSubmitStudentPortalCaptcha,
+                    onSwitchToWebView = { surfaceMode = LoginPortalSurface.WEBVIEW },
+                    onSwitchToAcademia = { surfaceMode = LoginPortalSurface.ACADEMIA }
+                )
+            }
+            LoginPortalSurface.WEBVIEW -> {
+                VisibleStudentPortalDialog(
+                    fallbackRegisterId = initialRegisterId,
+                    emailHint = emailHint,
+                    isSessionExpired = isSessionExpired,
+                    savedPortalCredentials = savedPortalCredentials,
+                    syncState = syncState,
+                    onDismiss = onDismiss,
+                    onCapturePortalCredentials = onCapturePortalCredentials,
+                    onPortalSyncing = onPortalSyncing,
+                    onPortalSyncError = onPortalSyncError,
+                    onAuthenticatedPortalData = onAuthenticatedPortalData
+                )
+            }
+            LoginPortalSurface.ACADEMIA -> {
+                AcademiaLoginDialog(
+                    initialIdentifier = initialRegisterId.ifBlank { savedPortalCredentials.first },
+                    initialPassword = savedPortalCredentials.second,
+                    onDismiss = onDismiss,
+                    onSwitchToStudentPortal = { surfaceMode = LoginPortalSurface.WEBVIEW },
+                    onCapturePortalCredentials = onCapturePortalCredentials,
+                    onPortalSyncing = onPortalSyncing,
+                    onPortalSyncError = onPortalSyncError,
+                    onAuthenticatedSnapshot = onAuthenticatedSnapshot
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManualStudentPortalCaptchaDialog(
+    initialRegisterId: String,
+    savedPortalCredentials: Pair<String, String>,
+    isSessionExpired: Boolean,
+    captchaImageBytes: ByteArray?,
+    isLoadingCaptcha: Boolean,
+    captchaError: String?,
+    syncState: SyncState,
+    onDismiss: () -> Unit,
+    onLoadCaptcha: (refresh: Boolean) -> Unit,
+    onClearSyncError: () -> Unit,
+    onSubmit: (registerOrNetId: String, password: String, captchaText: String) -> Unit,
+    onSwitchToWebView: () -> Unit,
+    onSwitchToAcademia: () -> Unit
+) {
+    val tokens = LocalSrmTokens.current
+    val hasSavedCreds = savedPortalCredentials.first.isNotBlank() && savedPortalCredentials.second.isNotEmpty()
+    var registerId by remember(savedPortalCredentials, initialRegisterId) {
+        mutableStateOf(savedPortalCredentials.first.ifBlank { initialRegisterId })
+    }
+    var password by remember(savedPortalCredentials) {
+        mutableStateOf(savedPortalCredentials.second)
+    }
+    var showCredentialFields by remember(hasSavedCreds) { mutableStateOf(!hasSavedCreds) }
+    var captchaText by remember { mutableStateOf("") }
+    val captchaFocusRequester = remember { FocusRequester() }
+    val isSyncing = syncState is SyncState.Syncing
+
+    LaunchedEffect(Unit) {
+        onLoadCaptcha(false)
+    }
+
+    LaunchedEffect(syncState) {
+        if (syncState is SyncState.Error) {
+            captchaText = ""
+        }
+    }
+
+    LaunchedEffect(captchaImageBytes, showCredentialFields) {
+        if (captchaImageBytes != null && !isSyncing) {
+            delay(140)
+            runCatching { captchaFocusRequester.requestFocus() }
+        }
+    }
+
+    val captchaBitmap = remember(captchaImageBytes) {
+        captchaImageBytes?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    val canSubmit = !isSyncing &&
+        registerId.isNotBlank() &&
+        password.isNotEmpty() &&
+        captchaText.trim().isNotEmpty()
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = tokens.accent,
+        unfocusedBorderColor = tokens.subtleBorder,
+        focusedTextColor = tokens.textPrimary,
+        unfocusedTextColor = tokens.textPrimary,
+        focusedLabelColor = tokens.accent,
+        unfocusedLabelColor = tokens.textSecondary
+    )
+
+    Dialog(
+        onDismissRequest = { if (!isSyncing) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = !isSyncing,
+            dismissOnClickOutside = !isSyncing
         )
+    ) {
+        OpaqueDialogContainer(
+            onDismiss = { if (!isSyncing) onDismiss() },
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .imePadding()
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isSessionExpired) "Re-Verify Portal Session" else "Student Portal Sign In",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = tokens.textPrimary
+                        )
+                        Text(
+                            text = "sp.srmist.edu.in • Cached data remains available",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
+                    }
+                    CircleGlassIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Close",
+                        onClick = { if (!isSyncing) onDismiss() },
+                        size = 32.dp,
+                        iconSize = 16.dp
+                    )
+                }
+
+                if (hasSavedCreds && !showCredentialFields) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = tokens.inactivePillBg,
+                        border = BorderStroke(1.dp, tokens.subtleBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "NetID: ${registerId.trim()} · Credentials saved",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Edit",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = tokens.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isSyncing) { showCredentialFields = true }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = registerId,
+                        onValueChange = { registerId = it },
+                        label = { Text("Register Number / NetID") },
+                        placeholder = { Text("RA26... or netid") },
+                        singleLine = true,
+                        enabled = !isSyncing,
+                        colors = fieldColors,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Portal Password") },
+                        singleLine = true,
+                        enabled = !isSyncing,
+                        visualTransformation = PasswordVisualTransformation(),
+                        colors = fieldColors,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // Crisp High-Contrast CAPTCHA Preview + 1-Tap Refresh
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(74.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White)
+                            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(14.dp))
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when {
+                            isLoadingCaptcha -> {
+                                SlateMorphLoader(size = 24.dp)
+                            }
+                            captchaBitmap != null -> {
+                                Image(
+                                    bitmap = captchaBitmap,
+                                    contentDescription = "Portal CAPTCHA image",
+                                    contentScale = ContentScale.Fit,
+                                    filterQuality = FilterQuality.High,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            else -> {
+                                Text(
+                                    text = captchaError ?: "Tap refresh to load CAPTCHA",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF334155),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    CircleGlassIconButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh CAPTCHA",
+                        onClick = {
+                            if (!isSyncing && !isLoadingCaptcha) {
+                                captchaText = ""
+                                onClearSyncError()
+                                onLoadCaptcha(true)
+                            }
+                        },
+                        size = 44.dp,
+                        iconSize = 20.dp
+                    )
+                }
+
+                OutlinedTextField(
+                    value = captchaText,
+                    onValueChange = { captchaText = it },
+                    label = { Text("Enter CAPTCHA") },
+                    placeholder = { Text("Characters shown above") },
+                    singleLine = true,
+                    enabled = !isSyncing,
+                    colors = fieldColors,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (canSubmit) {
+                                onSubmit(registerId.trim(), password, captchaText.trim())
+                            }
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(captchaFocusRequester)
+                )
+
+                if (syncState is SyncState.Syncing) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SlateMorphLoader(size = 18.dp)
+                        Text(
+                            text = syncState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.accent
+                        )
+                    }
+                } else if (syncState is SyncState.Error) {
+                    Text(
+                        text = syncState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFF87171)
+                    )
+                } else if (!captchaError.isNullOrBlank()) {
+                    Text(
+                        text = captchaError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFF87171)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !isSyncing
+                    ) {
+                        Text(
+                            text = "View Cached Data",
+                            color = tokens.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Button(
+                        onClick = { onSubmit(registerId.trim(), password, captchaText.trim()) },
+                        enabled = canSubmit,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = OpaqueModalTokens.PrimaryActionPadding,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.accent,
+                            contentColor = tokens.onAccent
+                        )
+                    ) {
+                        Text(
+                            text = if (isSyncing) "Syncing..." else "Verify & Sync",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(
+                        onClick = onSwitchToWebView,
+                        enabled = !isSyncing,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("Full WebView Login", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+                    }
+                    TextButton(
+                        onClick = onSwitchToAcademia,
+                        enabled = !isSyncing,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("Use Academia (Zoho)", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun AcademiaLoginDialog(
+    initialIdentifier: String,
+    initialPassword: String,
+    onDismiss: () -> Unit,
+    onSwitchToStudentPortal: () -> Unit,
+    onCapturePortalCredentials: (netId: String, password: String) -> Unit,
+    onPortalSyncing: (String) -> Unit,
+    onPortalSyncError: (String) -> Unit,
+    onAuthenticatedSnapshot: (loginId: String, snapshot: AcademiaSnapshot) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var identifier by remember { mutableStateOf(initialIdentifier) }
+    var password by remember { mutableStateOf(initialPassword) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var isBusy by remember { mutableStateOf(false) }
+    var showChallengeWebView by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        OpaqueDialogContainer(
+            onDismiss = { if (!isBusy) onDismiss() },
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .imePadding()
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "SRM Academia Sign In",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "academia.srmist.edu.in • Long-lived session",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    CircleGlassIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Close",
+                        onClick = onDismiss
+                    )
+                }
+
+                if (showChallengeWebView) {
+                    Text(
+                        text = "Complete one-time Zoho verification below. Slate will capture your session automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(380.dp)
+                            .clip(RoundedCornerShape(14.dp)),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        val current = url.orEmpty()
+                                        if (current.startsWith("https://academia.srmist.edu.in") &&
+                                            !current.contains("/accounts/") &&
+                                            !current.contains("signin")
+                                        ) {
+                                            val rawCookies = CookieManager.getInstance().getCookie(current).orEmpty()
+                                            val sessionStore = PortalSessionStore(ctx)
+                                            val httpUrl = current.toHttpUrlOrNull()
+                                            if (httpUrl != null && rawCookies.isNotBlank()) {
+                                                val parsed = PortalCookieHeaderMerger.parseMergedPairs(rawCookies)
+                                                    .mapNotNull { (k, v) -> Cookie.parse(httpUrl, "$k=$v") }
+                                                sessionStore.cookieJar.saveFromResponse(httpUrl, parsed)
+                                            }
+                                            showChallengeWebView = false
+                                            isBusy = true
+                                            statusText = "Syncing Academia tables..."
+                                            onPortalSyncing("Syncing Academia tables...")
+                                            scope.launch {
+                                                val snap = runCatching {
+                                                    ZohoAcademiaScraper(sessionStore.cookieJar, OkHttpClient()).tryScrapeSilent()
+                                                }.getOrNull()
+                                                isBusy = false
+                                                if (snap != null) {
+                                                    PreferencesManager(ctx).setPortalBackendMode(PortalBackendMode.ACADEMIA)
+                                                    onCapturePortalCredentials(identifier.trim(), password)
+                                                    onAuthenticatedSnapshot(identifier.trim(), snap)
+                                                    onDismiss()
+                                                } else {
+                                                    onPortalSyncError("Verified session, but could not load Academia data.")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                loadUrl("https://academia.srmist.edu.in/")
+                            }
+                        }
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = identifier,
+                        onValueChange = { identifier = it },
+                        label = { Text("SRMIST Email or NetID") },
+                        placeholder = { Text("e.g. ab1234 or ab1234@srmist.edu.in") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!statusText.isNullOrBlank()) {
+                        Text(
+                            text = statusText!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (isBusy) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    Button(
+                        onClick = {
+                            if (isBusy) return@Button
+                            isBusy = true
+                            statusText = "Connecting to SRM Academia..."
+                            onPortalSyncing("Connecting to SRM Academia...")
+                            scope.launch {
+                                val sessionStore = PortalSessionStore(context)
+                                val jar = sessionStore.cookieJar
+                                sessionStore.saveCredentials(identifier, password)
+                                val scraper = ZohoAcademiaScraper(jar, OkHttpClient())
+                                try {
+                                    when (val outcome = scraper.loginAndScrape(identifier, password) { msg ->
+                                        statusText = msg
+                                        onPortalSyncing(msg)
+                                    }) {
+                                        is ScrapeOutcome.Success -> {
+                                            PreferencesManager(context).setPortalBackendMode(PortalBackendMode.ACADEMIA)
+                                            onCapturePortalCredentials(identifier.trim(), password)
+                                            onAuthenticatedSnapshot(identifier.trim(), outcome.snapshot)
+                                            isBusy = false
+                                            onDismiss()
+                                        }
+                                        is ScrapeOutcome.Failure -> {
+                                            val notOnAcademia = outcome.message.contains("Account not found", ignoreCase = true) ||
+                                                outcome.message.contains("not available", ignoreCase = true)
+                                            if (notOnAcademia) {
+                                                statusText = "Account not on Academia; trying Student Portal (auto-CAPTCHA)..."
+                                                onPortalSyncing(statusText!!)
+                                                PreferencesManager(context).setPortalBackendMode(PortalBackendMode.STUDENT_PORTAL)
+                                                try {
+                                                    val netId = identifier.trim().substringBefore('@')
+                                                    when (val spOutcome = SrmAcademiaScraper().syncWithStudentPortalAutoOcr(
+                                                        registerOrNetId = netId,
+                                                        password = password,
+                                                        persistToCookieJar = jar
+                                                    ) { msg ->
+                                                        statusText = msg
+                                                        onPortalSyncing(msg)
+                                                    }) {
+                                                        is ScrapeOutcome.Success -> {
+                                                            onCapturePortalCredentials(netId, password)
+                                                            onAuthenticatedSnapshot(netId, spOutcome.snapshot)
+                                                            isBusy = false
+                                                            onDismiss()
+                                                        }
+                                                        is ScrapeOutcome.Failure -> {
+                                                            isBusy = false
+                                                            statusText = spOutcome.message
+                                                            onPortalSyncError(spOutcome.message)
+                                                        }
+                                                    }
+                                                } catch (_: ManualCaptchaRequiredException) {
+                                                    isBusy = false
+                                                    onSwitchToStudentPortal()
+                                                }
+                                            } else {
+                                                isBusy = false
+                                                statusText = outcome.message
+                                                onPortalSyncError(outcome.message)
+                                            }
+                                        }
+                                    }
+                                } catch (_: ZohoChallengeRequiredException) {
+                                    isBusy = false
+                                    showChallengeWebView = true
+                                }
+                            }
+                        },
+                        enabled = !isBusy && identifier.isNotBlank() && password.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (isBusy) "Signing in..." else "Sign In with SRM Academia")
+                    }
+                    TextButton(
+                        onClick = onSwitchToStudentPortal,
+                        enabled = !isBusy,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(
+                            text = "Use Student Portal (sp.srmist.edu.in)",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -441,12 +1119,15 @@ fun LoginSyncDialog(
 @Composable
 private fun VisibleStudentPortalDialog(
     fallbackRegisterId: String,
+    emailHint: String = "",
+    isSessionExpired: Boolean = false,
     savedPortalCredentials: Pair<String, String>,
     syncState: SyncState,
     onDismiss: () -> Unit,
     onCapturePortalCredentials: (netId: String, password: String) -> Unit,
     onPortalSyncing: (String) -> Unit,
     onPortalSyncError: (String) -> Unit,
+    onAuthenticatedSnapshot: (loginId: String, snapshot: AcademiaSnapshot) -> Unit = { _, _ -> },
     onAuthenticatedPortalData: (
         registerOrNetId: String,
         cookieHeader: String,
@@ -473,6 +1154,7 @@ private fun VisibleStudentPortalDialog(
     }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var popupWebView by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(PORTAL_LOGIN_URL) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var isPageLoading by remember { mutableStateOf(true) }
@@ -481,85 +1163,17 @@ private fun VisibleStudentPortalDialog(
     var isExtracting by remember { mutableStateOf(false) }
     var lastTypedNetId by remember { mutableStateOf(fallbackRegisterId) }
     var webError by remember { mutableStateOf<String?>(null) }
-    val hasSavedCredsAtOpen = remember(savedPortalCredentials) {
-        savedPortalCredentials.first.isNotBlank() && savedPortalCredentials.second.isNotEmpty()
-    }
-    var showFullPage by remember(hasSavedCredsAtOpen) { mutableStateOf(!hasSavedCredsAtOpen) }
 
-    fun applyLoginFocusJs(wv: WebView, focusMode: Boolean) {
-        val enabledFlag = if (focusMode) "true" else "false"
-        wv.evaluateJavascript(
-            """
-            (function() {
-                var focusMode = $enabledFlag;
-                var styleId = 'slate-focus-style';
-                var existing = document.getElementById(styleId);
-                if (!focusMode) {
-                    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
-                    var marked = document.querySelectorAll('[data-slate-keep]');
-                    for (var i = 0; i < marked.length; i++) marked[i].removeAttribute('data-slate-keep');
-                    var collapsed = document.querySelectorAll('[data-slate-collapsed]');
-                    for (var j = 0; j < collapsed.length; j++) collapsed[j].removeAttribute('data-slate-collapsed');
-                    return;
-                }
-                var form = document.querySelector('form#login_form') ||
-                           (function() {
-                               var forms = document.querySelectorAll('form');
-                               for (var i = 0; i < forms.length; i++) {
-                                   if (forms[i].querySelector('input[type="password"]')) return forms[i];
-                               }
-                               return forms[0] || null;
-                           })();
-                var uInput = document.querySelector('#username, input[name="username"], input[name="login"], input[type="text"]:not([name*="captcha" i]):not([id*="captcha" i])');
-                var pInput = document.querySelector('#password, input[type="password"]');
-                var capInput = document.querySelector('#captcha, input[name="captcha"], input[id*="captcha" i], input[placeholder*="captcha" i]');
-                var cImg = document.querySelector('img[alt*="captcha" i], #secure_captcha, #capimg');
-                if (!form || !capInput || !cImg) return;
-
-                var el = form;
-                while (el && el !== document.documentElement) {
-                    el.setAttribute('data-slate-keep', '1');
-                    el = el.parentElement;
-                }
-                function markCollapse(inputEl) {
-                    if (!inputEl || !inputEl.value) return;
-                    var row = inputEl.closest('.form-group, .input-group, .field-row, tr, p, div');
-                    if (row && row !== form && !row.contains(capInput) && !row.contains(cImg)) {
-                        row.setAttribute('data-slate-collapsed', '1');
-                    }
-                }
-                if (uInput && uInput.value && pInput && pInput.value) {
-                    markCollapse(uInput);
-                    markCollapse(pInput);
-                }
-
-                var css = [
-                    'body > *:not([data-slate-keep="1"]):not(script):not(style) { display: none !important; }',
-                    'header, footer, nav, .navbar, .carousel, .banner, .instructions, .alert-info { display: none !important; }',
-                    '[data-slate-collapsed="1"] { max-height: 0 !important; min-height: 0 !important; overflow: hidden !important; opacity: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; pointer-events: none !important; }',
-                    '#secure_captcha, #capimg, img[alt*="captcha" i] { display: block !important; margin: 6px auto 10px auto !important; min-height: 52px !important; max-width: 100% !important; object-fit: contain !important; transform: scale(1.08); transform-origin: center; }',
-                    'form#login_form, [data-slate-keep="1"] { padding-top: 4px !important; padding-bottom: 14px !important; margin-top: 0 !important; }'
-                ].join('\n');
-                if (!existing) {
-                    existing = document.createElement('style');
-                    existing.id = styleId;
-                    (document.head || document.documentElement).appendChild(existing);
-                }
-                existing.textContent = css;
-
-                setTimeout(function() {
-                    try {
-                        capInput.focus();
-                        var rect = cImg.getBoundingClientRect();
-                        window.scrollBy({ top: rect.top - 10, behavior: 'smooth' });
-                    } catch (e) {
-                        cImg.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }
-                }, 140);
-            })();
-            """.trimIndent(),
-            null
-        )
+    fun destroyPopupWebView(target: WebView?) {
+        if (target == null) return
+        mainHandler.post {
+            runCatching {
+                (target.parent as? ViewGroup)?.removeView(target)
+                target.stopLoading()
+                target.loadUrl("about:blank")
+                target.destroy()
+            }
+        }
     }
 
     fun decodeEvalJsonString(raw: String?): String? {
@@ -685,7 +1299,9 @@ private fun VisibleStudentPortalDialog(
                 var bodyLen = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
                 var frameCount = document.querySelectorAll('frame, iframe').length;
                 var htmlLen = document.documentElement ? document.documentElement.innerHTML.length : 0;
-                var isLoginUrl = href.indexOf('youLogin.jsp') !== -1 || href.indexOf('LoginServlet') !== -1;
+                var isLoginUrl = href.indexOf('youLogin.jsp') !== -1 ||
+                    href.indexOf('LoginServlet') !== -1 ||
+                    href.indexOf('/slogin') !== -1;
                 return JSON.stringify({
                     href: href,
                     host: host,
@@ -738,18 +1354,20 @@ private fun VisibleStudentPortalDialog(
         }
     }
 
-    LaunchedEffect(showFullPage, currentUrl, isPageLoading) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        if (!isPageLoading && hasSavedCredsAtOpen && currentUrl.contains("youLogin.jsp", ignoreCase = true)) {
-            applyLoginFocusJs(wv, focusMode = !showFullPage)
-        }
-    }
-
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
+            val activePopup = popupWebView
+            popupWebView = null
+            destroyPopupWebView(activePopup)
+            val mainWv = webViewRef
             webViewRef = null
+            if (mainWv != null) {
+                runCatching {
+                    (mainWv.parent as? ViewGroup)?.removeView(mainWv)
+                    mainWv.stopLoading()
+                    mainWv.destroy()
+                }
+            }
         }
     }
 
@@ -772,15 +1390,14 @@ private fun VisibleStudentPortalDialog(
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
                 )
-                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             }
         }
 
-        val modalSurface = if (tokens.isDark) OpaqueModalTokens.DarkSurface else OpaqueModalTokens.LightSurface
-        val modalBorder = if (tokens.isDark) OpaqueModalTokens.DarkBorder else OpaqueModalTokens.LightBorder
+        val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .navigationBarsPadding()
                 .imePadding()
                 .padding(vertical = 10.dp),
             contentAlignment = Alignment.Center
@@ -789,9 +1406,9 @@ private fun VisibleStudentPortalDialog(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
                 .fillMaxHeight(0.92f),
-            shape = RoundedCornerShape(24.dp),
-            color = modalSurface,
-            border = BorderStroke(1.dp, modalBorder)
+            shape = RoundedCornerShape(layout.cardRadius),
+            color = tokens.modalSurface,
+            border = BorderStroke(1.dp, tokens.modalBorder)
         ) {
             Column(
                 modifier = Modifier
@@ -817,8 +1434,13 @@ private fun VisibleStudentPortalDialog(
                     )
 
                     Column(modifier = Modifier.weight(1f)) {
+                        val cleanEmailHint = emailHint.trim().takeIf { it.contains('@') }.orEmpty()
                         Text(
-                            text = "Sync Student Portal",
+                            text = if (isSessionExpired || cleanEmailHint.isNotEmpty()) {
+                                "Quick Google Re-Sync"
+                            } else {
+                                "Sync Student Portal"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = tokens.textPrimary,
                             maxLines = 1
@@ -846,12 +1468,13 @@ private fun VisibleStudentPortalDialog(
                                     webError != null -> webError!!
                                     isAuthenticated -> "Signed in • Syncing data..."
                                     isPageLoading -> "Loading sp.srmist.edu.in..."
+                                    cleanEmailHint.isNotEmpty() -> "Tap Sign in with Google ($cleanEmailHint)"
                                     else -> "Log in directly below"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (webError != null || syncState is SyncState.Error) Color(0xFFF87171) else tokens.textSecondary,
-                                maxLines = if (webError != null || syncState is SyncState.Error) Int.MAX_VALUE else 2,
-                                overflow = TextOverflow.Clip
+                                maxLines = if (webError != null || syncState is SyncState.Error) 3 else 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -864,12 +1487,9 @@ private fun VisibleStudentPortalDialog(
                             if (currentUrl.contains("youLogin.jsp", ignoreCase = true)) {
                                 portalCookieJar.clear()
                                 val cm = CookieManager.getInstance()
-                                cm.removeSessionCookies {
-                                    cm.flush()
-                                    mainHandler.post {
-                                        webViewRef?.loadUrl(PORTAL_LOGIN_URL)
-                                    }
-                                }
+                                cm.setCookie(PORTAL_ENTRY_URL, "JSESSIONID=; Path=/srmiststudentportal; Max-Age=0")
+                                cm.flush()
+                                webViewRef?.loadUrl(PORTAL_LOGIN_URL)
                             } else {
                                 webViewRef?.reload()
                             }
@@ -904,43 +1524,6 @@ private fun VisibleStudentPortalDialog(
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                if (hasSavedCredsAtOpen && !isAuthenticated && currentUrl.contains("youLogin.jsp", ignoreCase = true)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (showFullPage) "Full login page" else "Focused CAPTCHA • Auto-filled",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = tokens.inactivePillBg,
-                            border = BorderStroke(1.dp, tokens.subtleBorder),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { showFullPage = !showFullPage }
-                        ) {
-                            Text(
-                                text = if (showFullPage) "Focus CAPTCHA" else "Show full page",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = tokens.accent,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                     }
@@ -1011,7 +1594,8 @@ private fun VisibleStudentPortalDialog(
                                     allowFileAccessFromFileURLs = false
                                     @Suppress("DEPRECATION")
                                     allowUniversalAccessFromFileURLs = false
-                                    javaScriptCanOpenWindowsAutomatically = false
+                                    javaScriptCanOpenWindowsAutomatically = true
+                                    setSupportMultipleWindows(true)
                                     useWideViewPort = true
                                     loadWithOverviewMode = true
                                     builtInZoomControls = true
@@ -1045,6 +1629,7 @@ private fun VisibleStudentPortalDialog(
                                             isExtracting = false
                                             val cm = CookieManager.getInstance()
                                             cm.flush()
+                                            PortalSessionStore(ctx).cookieJar.saveWebViewUserAgent(standardChromeUa)
                                             val cookies = PortalCookieHeaderMerger.mergeToHeader(
                                                 portalCookieJar.toCookieHeader(),
                                                 cm.getCookie(PORTAL_ROOT_URL).orEmpty(),
@@ -1071,6 +1656,159 @@ private fun VisibleStudentPortalDialog(
                                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                         loadProgress = newProgress
                                         isPageLoading = newProgress < 100
+                                    }
+
+                                    override fun onCreateWindow(
+                                        view: WebView?,
+                                        isDialog: Boolean,
+                                        isUserGesture: Boolean,
+                                        resultMsg: android.os.Message?
+                                    ): Boolean {
+                                        val parentWebView = view ?: return false
+                                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+
+                                        val childWebView = WebView(parentWebView.context).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                            isFocusable = true
+                                            isFocusableInTouchMode = true
+                                            setOnTouchListener { v, event ->
+                                                when (event.action) {
+                                                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP -> {
+                                                        if (!v.hasFocus()) {
+                                                            v.requestFocus()
+                                                        }
+                                                    }
+                                                }
+                                                false
+                                            }
+
+                                            val cm = CookieManager.getInstance()
+                                            cm.setAcceptCookie(true)
+                                            cm.setAcceptThirdPartyCookies(this, true)
+
+                                            val childChromeUa = WebSettings.getDefaultUserAgent(parentWebView.context)
+                                                .replace("; wv", "")
+                                                .replace("Version/4.0 ", "")
+                                                .replace("Version/4.0", "")
+
+                                            settings.apply {
+                                                javaScriptEnabled = true
+                                                domStorageEnabled = true
+                                                @Suppress("DEPRECATION")
+                                                databaseEnabled = false
+                                                loadsImagesAutomatically = true
+                                                blockNetworkImage = false
+                                                allowFileAccess = false
+                                                allowContentAccess = false
+                                                @Suppress("DEPRECATION")
+                                                allowFileAccessFromFileURLs = false
+                                                @Suppress("DEPRECATION")
+                                                allowUniversalAccessFromFileURLs = false
+                                                javaScriptCanOpenWindowsAutomatically = false
+                                                setSupportMultipleWindows(false)
+                                                useWideViewPort = true
+                                                loadWithOverviewMode = true
+                                                builtInZoomControls = true
+                                                displayZoomControls = false
+                                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                                userAgentString = childChromeUa
+                                            }
+
+                                            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                                                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+                                            }
+
+                                            webChromeClient = object : WebChromeClient() {
+                                                override fun onCloseWindow(window: WebView?) {
+                                                    CookieManager.getInstance().flush()
+                                                    val closing = window ?: this@apply
+                                                    if (popupWebView === closing) {
+                                                        popupWebView = null
+                                                    }
+                                                    destroyPopupWebView(closing)
+                                                    webViewRef?.let { mainWv ->
+                                                        mainHandler.post { checkAuthAndAutoScrape(mainWv, currentUrl) }
+                                                    }
+                                                }
+                                            }
+
+                                            webViewClient = object : WebViewClient() {
+                                                override fun shouldOverrideUrlLoading(
+                                                    popupView: WebView?,
+                                                    popupReq: WebResourceRequest?
+                                                ): Boolean {
+                                                    val targetUrl = popupReq?.url?.toString()
+                                                    if (PortalUrlSecurity.isTrustedPortalUrl(targetUrl) || isTrustedGoogleAuthUrl(targetUrl)) {
+                                                        return false
+                                                    }
+                                                    webError = "Blocked untrusted popup navigation: ${redactUrlForDisplay(targetUrl)}"
+                                                    return true
+                                                }
+
+                                                override fun onReceivedSslError(
+                                                    popupView: WebView?,
+                                                    handler: SslErrorHandler?,
+                                                    error: SslError?
+                                                ) {
+                                                    handler?.cancel()
+                                                    webError = "SSL verification failed during Google Sign-In."
+                                                }
+
+                                                override fun onReceivedError(
+                                                    popupView: WebView?,
+                                                    popupReq: WebResourceRequest?,
+                                                    error: WebResourceError?
+                                                ) {
+                                                    if (popupReq?.isForMainFrame == true) {
+                                                        val reqUrl = redactUrlForDisplay(popupReq.url?.toString())
+                                                        webError = "${error?.description ?: "Popup network error"} ($reqUrl)"
+                                                    }
+                                                }
+
+                                                override fun onPageFinished(popupView: WebView?, popupUrl: String?) {
+                                                    CookieManager.getInstance().flush()
+                                                    if (popupView != null && popupUrl != null &&
+                                                        popupUrl.contains("accounts.google.com", ignoreCase = true)
+                                                    ) {
+                                                        popupView.evaluateJavascript(
+                                                            """
+                                                            (function() {
+                                                                var txt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                                                                return txt.indexOf('disallowed_useragent') !== -1 ||
+                                                                       txt.indexOf('Error 403') !== -1;
+                                                            })();
+                                                            """.trimIndent()
+                                                        ) { res ->
+                                                            if (res == "true") {
+                                                                mainHandler.post {
+                                                                    webError = "Google blocked embedded WebView (403 disallowed_useragent)."
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        val previous = popupWebView
+                                        popupWebView = childWebView
+                                        if (previous != null && previous !== childWebView) {
+                                            destroyPopupWebView(previous)
+                                        }
+                                        transport.webView = childWebView
+                                        resultMsg.sendToTarget()
+                                        return true
+                                    }
+
+                                    override fun onCloseWindow(window: WebView?) {
+                                        val closing = window ?: return
+                                        if (popupWebView === closing) {
+                                            popupWebView = null
+                                            destroyPopupWebView(closing)
+                                        }
                                     }
                                 }
 
@@ -1106,7 +1844,7 @@ private fun VisibleStudentPortalDialog(
                                         request: WebResourceRequest?
                                     ): Boolean {
                                         val targetUrl = request?.url?.toString()
-                                        if (PortalUrlSecurity.isTrustedPortalUrl(targetUrl)) {
+                                        if (PortalUrlSecurity.isTrustedPortalUrl(targetUrl) || isTrustedGoogleAuthUrl(targetUrl)) {
                                             return false
                                         }
                                         webError = "Blocked untrusted navigation request"
@@ -1147,13 +1885,14 @@ private fun VisibleStudentPortalDialog(
                                             } else {
                                                 ""
                                             }
+                                            val safeReqUrl = redactUrlForDisplay(reqUrl)
                                             val candidate = buildString {
-                                                append("HTTP $status at $reqUrl")
+                                                append("HTTP $status at $safeReqUrl")
                                                 if (snippet.isNotBlank()) append(" • $snippet")
                                             }
                                             val existing = webError
                                             if (existing == null ||
-                                                !existing.startsWith("HTTP $status at $reqUrl") ||
+                                                !existing.startsWith("HTTP $status at $safeReqUrl") ||
                                                 snippet.isNotBlank()
                                             ) {
                                                 webError = candidate
@@ -1168,7 +1907,7 @@ private fun VisibleStudentPortalDialog(
                                     ) {
                                         val reqUrl = request?.url?.toString().orEmpty()
                                         if (request?.isForMainFrame == true || reqUrl.contains("captcha", ignoreCase = true)) {
-                                            webError = "${error?.description ?: "Network error"} ($reqUrl)"
+                                            webError = "${error?.description ?: "Network error"} (${redactUrlForDisplay(reqUrl)})"
                                         }
                                     }
 
@@ -1186,7 +1925,8 @@ private fun VisibleStudentPortalDialog(
                                         if (!url.isNullOrBlank()) currentUrl = url
                                         if (view != null && !url.isNullOrBlank() &&
                                             !url.contains("youLogin.jsp", ignoreCase = true) &&
-                                            !url.contains("LoginServlet", ignoreCase = true)
+                                            !url.contains("LoginServlet", ignoreCase = true) &&
+                                            !url.contains("/slogin", ignoreCase = true)
                                         ) {
                                             checkAuthAndAutoScrape(view, url)
                                         }
@@ -1197,146 +1937,32 @@ private fun VisibleStudentPortalDialog(
                                         isPageLoading = false
                                         CookieManager.getInstance().flush()
                                         if (view == null || url.isNullOrBlank()) return
-                                        if (!PortalUrlSecurity.isTrustedPortalUrl(url)) return
-
-                                        if (url.contains("youLogin.jsp", ignoreCase = true)) {
-                                            val savedId = savedPortalCredentials.first
-                                            val savedPwd = savedPortalCredentials.second
-                                            val hasSavedCreds = savedId.isNotBlank() && savedPwd.isNotEmpty()
-                                            val quotedId = JSONObject.quote(savedId)
-                                            val quotedPwd = JSONObject.quote(savedPwd)
-
-                                            if (!hasSavedCreds) {
-                                                view.scrollTo(0, 0)
-                                                view.postDelayed({ view.scrollTo(0, 0) }, 150L)
-                                            } else {
-                                                view.postDelayed({ view.requestFocus() }, 250L)
-                                            }
-
+                                        if (url.contains("accounts.google.com", ignoreCase = true)) {
                                             view.evaluateJavascript(
                                                 """
                                                 (function() {
-                                                    var savedId = $quotedId;
-                                                    var savedPwd = $quotedPwd;
-                                                    var uInput = document.querySelector('#username, input[name="username"], input[name="login"], input[type="text"]:not([name*="captcha" i]):not([id*="captcha" i])');
-                                                    var pInput = document.querySelector('#password, input[type="password"]');
-                                                    var capInput = document.querySelector('#captcha, input[name="captcha"], input[id*="captcha" i], input[placeholder*="captcha" i]');
-
-                                                    function pushCreds() {
-                                                        var u = uInput ? (uInput.value || '').trim() : '';
-                                                        var p = pInput ? (pInput.value || '') : '';
-                                                        if (u && p && window.SrmPortalBridge && window.SrmPortalBridge.captureCredentials) {
-                                                            window.SrmPortalBridge.captureCredentials(u, p);
-                                                        }
-                                                    }
-
-                                                    if (!window.__srmCredHooksAttached) {
-                                                        window.__srmCredHooksAttached = true;
-                                                        function ensureCaptchaVisible(targetEl) {
-                                                            var cImg = document.querySelector('img[alt*="captcha" i], #secure_captcha, #capimg');
-                                                            if (cImg && targetEl === capInput) {
-                                                                setTimeout(function() {
-                                                                    try {
-                                                                        var rect = cImg.getBoundingClientRect();
-                                                                        var delta = rect.top - 12;
-                                                                        window.scrollBy({ top: delta, behavior: 'smooth' });
-                                                                    } catch (e) {
-                                                                        cImg.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                                                                    }
-                                                                }, 180);
-                                                            } else if (targetEl && targetEl.scrollIntoView) {
-                                                                setTimeout(function() {
-                                                                    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                                                }, 180);
-                                                            }
-                                                        }
-                                                        if (capInput) {
-                                                            capInput.addEventListener('focus', function() { ensureCaptchaVisible(capInput); });
-                                                        }
-                                                        window.addEventListener('resize', function() {
-                                                            if (document.activeElement === capInput) {
-                                                                ensureCaptchaVisible(capInput);
-                                                            }
-                                                        });
-                                                        if (uInput) {
-                                                            uInput.addEventListener('input', pushCreds);
-                                                            uInput.addEventListener('change', pushCreds);
-                                                        }
-                                                        if (pInput) {
-                                                            pInput.addEventListener('input', pushCreds);
-                                                            pInput.addEventListener('change', pushCreds);
-                                                        }
-                                                        var forms = document.querySelectorAll('form');
-                                                        for (var i = 0; i < forms.length; i++) {
-                                                            forms[i].addEventListener('submit', pushCreds);
-                                                        }
-                                                        var btns = document.querySelectorAll('button, input[type="submit"], a.btn');
-                                                        for (var j = 0; j < btns.length; j++) {
-                                                            btns[j].addEventListener('click', pushCreds);
-                                                        }
-                                                    }
-
-                                                    if (savedId && savedPwd && uInput && pInput) {
-                                                        uInput.value = savedId;
-                                                        uInput.dispatchEvent(new Event('input', { bubbles: true }));
-                                                        uInput.dispatchEvent(new Event('change', { bubbles: true }));
-                                                        pInput.value = savedPwd;
-                                                        pInput.dispatchEvent(new Event('input', { bubbles: true }));
-                                                        pInput.dispatchEvent(new Event('change', { bubbles: true }));
-                                                        if (capInput) {
-                                                            capInput.focus();
-                                                            var cImgInit = document.querySelector('img[alt*="captcha" i], #secure_captcha, #capimg');
-                                                            if (cImgInit) {
-                                                                cImgInit.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                                                            } else {
-                                                                capInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                                            }
-                                                        }
-                                                    } else {
-                                                        window.scrollTo(0, 0);
-                                                    }
-
-                                                    var img = document.querySelector('img[alt*="captcha" i]') ||
-                                                              document.querySelector('#secure_captcha') ||
-                                                              document.querySelector('#capimg');
-                                                    if (!img) return;
-                                                    var rawSrc = img.getAttribute('src') || '';
-                                                    if (rawSrc.toLowerCase().indexOf('http://') === 0) {
-                                                        img.src = rawSrc.replace(/^http:\/\//i, 'https://');
-                                                    } else if (img.src && img.src.toLowerCase().indexOf('http://') === 0) {
-                                                        img.src = img.src.replace(/^http:\/\//i, 'https://');
-                                                    }
+                                                    var txt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                                                    return txt.indexOf('disallowed_useragent') !== -1 ||
+                                                           txt.indexOf('Error 403') !== -1;
                                                 })();
-                                                """.trimIndent(),
-                                                null
-                                            )
-                                            view.postDelayed({
-                                                if (hasSavedCredsAtOpen && !showFullPage) {
-                                                    applyLoginFocusJs(view, focusMode = true)
+                                                """.trimIndent()
+                                            ) { res ->
+                                                if (res == "true") {
+                                                    mainHandler.post {
+                                                        webError = "Google blocked embedded WebView (403 disallowed_useragent)."
+                                                    }
                                                 }
-                                            }, 180L)
-                                            // Report exact CAPTCHA src if still broken after 1600ms (passive diagnostic only)
-                                            view.postDelayed({
-                                                view.evaluateJavascript(
-                                                    """
-                                                    (function() {
-                                                        var img = document.querySelector('img[alt*="captcha" i]') ||
-                                                                  document.querySelector('#secure_captcha') ||
-                                                                  document.querySelector('#capimg');
-                                                        if (!img) {
-                                                            window.SrmPortalBridge.deliverCaptchaDiagnostic('CAPTCHA <img> missing on page');
-                                                            return;
-                                                        }
-                                                        if (img.naturalWidth === 0) {
-                                                            var s = img.src || img.getAttribute('src') || img.getAttribute('data-src') || '(empty src)';
-                                                            window.SrmPortalBridge.deliverCaptchaDiagnostic('CAPTCHA failed (w=0): ' + s);
-                                                        }
-                                                    })();
-                                                    """.trimIndent(),
-                                                    null
-                                                )
-                                            }, 1600L)
-                                        } else if (!url.contains("LoginServlet", ignoreCase = true)) {
+                                            }
+                                            return
+                                        }
+                                        if (!PortalUrlSecurity.isTrustedPortalUrl(url)) return
+
+                                        if (url.contains("youLogin.jsp", ignoreCase = true)) {
+                                            view.scrollTo(0, 0)
+                                            view.postDelayed({ view.requestFocus() }, 200L)
+                                        } else if (!url.contains("LoginServlet", ignoreCase = true) &&
+                                            !url.contains("/slogin", ignoreCase = true)
+                                        ) {
                                             checkAuthAndAutoScrape(view, url)
                                         }
                                     }
@@ -1344,17 +1970,51 @@ private fun VisibleStudentPortalDialog(
 
                                 webViewRef = this
                                 portalCookieJar.clear()
-                                cookieManager.removeSessionCookies {
-                                    cookieManager.flush()
-                                    mainHandler.post {
-                                        if (webViewRef === this@apply) {
-                                            loadUrl(PORTAL_LOGIN_URL)
-                                        }
-                                    }
-                                }
+                                cookieManager.flush()
+                                loadUrl(PORTAL_LOGIN_URL)
                             }
                         }
                     )
+
+                    popupWebView?.let { activePopup ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.White)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFFF3F4F6))
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Google Sign-In (@srmist.edu.in)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFF111827)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        popupWebView = null
+                                        destroyPopupWebView(activePopup)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Close", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            androidx.compose.runtime.key(activePopup) {
+                                AndroidView(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f),
+                                    factory = { activePopup }
+                                )
+                            }
+                        }
+                    }
 
                     if (isExtracting || syncState is SyncState.Syncing) {
                         Box(

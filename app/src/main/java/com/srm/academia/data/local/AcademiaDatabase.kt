@@ -140,6 +140,9 @@ interface AcademiaDao {
     @Query("SELECT * FROM calendar_days ORDER BY dayOfMonth ASC")
     fun observeCalendarDays(): Flow<List<CalendarDayEntity>>
 
+    @Query("SELECT * FROM student_profile WHERE id = 1")
+    suspend fun getProfileOnce(): StudentEntity?
+
     @Query("SELECT COUNT(*) FROM student_profile")
     suspend fun profileCount(): Int
 
@@ -158,6 +161,9 @@ interface AcademiaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCalendarDays(items: List<CalendarDayEntity>)
 
+    @Query("DELETE FROM student_profile")
+    suspend fun clearProfile()
+
     @Query("DELETE FROM subject_attendance")
     suspend fun clearAttendance()
 
@@ -173,92 +179,60 @@ interface AcademiaDao {
     @Transaction
     suspend fun replaceSnapshot(snapshot: AcademiaSnapshot) {
         val json = Json { ignoreUnknownKeys = true }
-        insertProfile(
-            StudentEntity(
-                id = 1,
-                name = snapshot.profile.name,
-                registerNumber = snapshot.profile.registerNumber,
-                program = snapshot.profile.program,
-                department = snapshot.profile.department,
-                semester = snapshot.profile.semester,
-                batch = snapshot.profile.batch,
-                email = snapshot.profile.email,
-                gender = snapshot.profile.gender,
-                dateOfBirth = snapshot.profile.dateOfBirth,
-                institutionName = snapshot.profile.institutionName,
-                classSection = snapshot.profile.classSection,
-                facultyAdvisor = snapshot.profile.facultyAdvisor,
-                phoneNumber = snapshot.profile.phoneNumber,
-                parentName = snapshot.profile.parentName,
-                parentPhone = snapshot.profile.parentPhone,
-                semesterStartLabel = snapshot.timeline.semesterStartLabel,
-                lastWorkingDayLabel = snapshot.timeline.lastWorkingDayLabel,
-                currentDayOrder = snapshot.timeline.currentDayOrder,
-                totalInstructionalDays = snapshot.timeline.totalInstructionalDays,
-                completedInstructionalDays = snapshot.timeline.completedInstructionalDays,
-                remainingHolidays = snapshot.timeline.remainingHolidays,
-                lastSyncedEpochMs = snapshot.lastSyncedEpochMs,
-                isSampleData = snapshot.isSampleData
-            )
-        )
+        val existingProfile = getProfileOnce()
+        insertProfile(mergeStudentEntity(existing = existingProfile, incoming = snapshot))
+
+        val cleanedAttendance = snapshot.attendance
+            .filterNot { TimetableCourseResolver.isSummaryCourse(it.courseCode, it.courseTitle) }
+        if (cleanedAttendance.isNotEmpty()) {
+            clearAttendance()
+            insertAttendance(cleanedAttendance.map { it.toAttendanceEntity() })
+        }
+
+        if (snapshot.marks.isNotEmpty()) {
+            clearMarks()
+            insertMarks(snapshot.marks.map { it.toMarksEntity(json) })
+        }
+
+        if (snapshot.timetable.isNotEmpty()) {
+            clearTimetable()
+            insertTimetable(snapshot.timetable.map { it.toTimetableEntity() })
+        }
+
+        if (snapshot.calendarDays.isNotEmpty()) {
+            clearCalendarDays()
+            insertCalendarDays(snapshot.calendarDays.map { it.toCalendarDayEntity() })
+        }
+    }
+
+    /**
+     * Explicit full wipe for Sign Out / Wipe Portal Data and guest seeding.
+     * Unlike [replaceSnapshot], this unconditionally clears all cached portal tables.
+     */
+    @Transaction
+    suspend fun wipeAndReplaceSnapshot(snapshot: AcademiaSnapshot) {
+        val json = Json { ignoreUnknownKeys = true }
+        clearProfile()
         clearAttendance()
-        insertAttendance(
-            snapshot.attendance
-                .filterNot { TimetableCourseResolver.isSummaryCourse(it.courseCode, it.courseTitle) }
-                .map {
-                    AttendanceEntity(
-                        courseCode = it.courseCode,
-                        courseTitle = it.courseTitle,
-                        category = it.category,
-                        faculty = it.resolvedFaculty,
-                        slot = it.slot,
-                        room = it.room,
-                        conductedHours = it.conductedHours,
-                        absentHours = it.absentHours,
-                        credits = it.credits
-                    )
-                }
-        )
         clearMarks()
-        insertMarks(snapshot.marks.map {
-            MarksEntity(
-                courseCode = it.courseCode,
-                courseTitle = it.courseTitle,
-                courseType = it.courseType,
-                credits = it.credits,
-                componentsJson = json.encodeToString(it.components),
-                facultyName = it.facultyName
-            )
-        })
         clearTimetable()
-        insertTimetable(snapshot.timetable.map {
-            TimetableSlotEntity(
-                id = it.id,
-                dayOrder = it.dayOrder,
-                hourOrder = it.hourOrder,
-                timeSlot = it.timeSlot,
-                courseCode = it.courseCode,
-                courseTitle = it.courseTitle,
-                room = it.room,
-                slotCode = it.slotCode,
-                statusName = it.status.name,
-                facultyName = it.facultyName
-            )
-        })
         clearCalendarDays()
-        insertCalendarDays(snapshot.calendarDays.map {
-            CalendarDayEntity(
-                dayOfMonth = it.dayOfMonth,
-                monthLabel = it.monthLabel,
-                dayOrder = it.dayOrder,
-                isHoliday = it.isHoliday,
-                isWeekend = it.isWeekend,
-                isToday = it.isToday,
-                note = it.note,
-                year = it.year,
-                month = it.month
-            )
-        })
+
+        insertProfile(mergeStudentEntity(existing = null, incoming = snapshot))
+        val cleanedAttendance = snapshot.attendance
+            .filterNot { TimetableCourseResolver.isSummaryCourse(it.courseCode, it.courseTitle) }
+        if (cleanedAttendance.isNotEmpty()) {
+            insertAttendance(cleanedAttendance.map { it.toAttendanceEntity() })
+        }
+        if (snapshot.marks.isNotEmpty()) {
+            insertMarks(snapshot.marks.map { it.toMarksEntity(json) })
+        }
+        if (snapshot.timetable.isNotEmpty()) {
+            insertTimetable(snapshot.timetable.map { it.toTimetableEntity() })
+        }
+        if (snapshot.calendarDays.isNotEmpty()) {
+            insertCalendarDays(snapshot.calendarDays.map { it.toCalendarDayEntity() })
+        }
     }
 
     fun observeSnapshot(): Flow<AcademiaSnapshot?> {
@@ -390,3 +364,142 @@ abstract class AcademiaDatabase : RoomDatabase() {
         }
     }
 }
+
+internal fun mergeStudentEntity(
+    existing: StudentEntity?,
+    incoming: AcademiaSnapshot
+): StudentEntity {
+    val p = incoming.profile
+    val t = incoming.timeline
+    if (existing == null || existing.isSampleData) {
+        return StudentEntity(
+            id = 1,
+            name = p.name,
+            registerNumber = p.registerNumber,
+            program = p.program,
+            department = p.department,
+            semester = p.semester,
+            batch = p.batch,
+            email = p.email,
+            gender = p.gender,
+            dateOfBirth = p.dateOfBirth,
+            institutionName = p.institutionName,
+            classSection = p.classSection,
+            facultyAdvisor = p.facultyAdvisor,
+            phoneNumber = p.phoneNumber,
+            parentName = p.parentName,
+            parentPhone = p.parentPhone,
+            semesterStartLabel = t.semesterStartLabel,
+            lastWorkingDayLabel = t.lastWorkingDayLabel,
+            currentDayOrder = t.currentDayOrder,
+            totalInstructionalDays = t.totalInstructionalDays,
+            completedInstructionalDays = t.completedInstructionalDays,
+            remainingHolidays = t.remainingHolidays,
+            lastSyncedEpochMs = incoming.lastSyncedEpochMs,
+            isSampleData = incoming.isSampleData
+        )
+    }
+
+    val incomingName = p.name.trim()
+    val incomingReg = p.registerNumber.trim()
+    val existingHasRealName = existing.name.isNotBlank() &&
+        !existing.name.equals(SampleDataProvider.GUEST_NAME, ignoreCase = true)
+    val incomingIsBlankOrStub =
+        (incomingName.isBlank() && incomingReg.isBlank()) ||
+            incomingReg.equals(SampleDataProvider.GUEST_REGISTER, ignoreCase = true) ||
+            (existingHasRealName && incomingName.equals(SampleDataProvider.GUEST_NAME, ignoreCase = true))
+
+    val hasMeaningfulTimeline = incoming.calendarDays.isNotEmpty() ||
+        (t.semesterStartLabel.isNotBlank() && t.totalInstructionalDays > 0)
+
+    val mergedSyncMs = if (incoming.lastSyncedEpochMs > 0L) {
+        maxOf(existing.lastSyncedEpochMs, incoming.lastSyncedEpochMs)
+    } else {
+        existing.lastSyncedEpochMs
+    }
+
+    if (incomingIsBlankOrStub) {
+        return existing.copy(
+            semesterStartLabel = if (hasMeaningfulTimeline) t.semesterStartLabel else existing.semesterStartLabel,
+            lastWorkingDayLabel = if (hasMeaningfulTimeline) t.lastWorkingDayLabel else existing.lastWorkingDayLabel,
+            currentDayOrder = if (hasMeaningfulTimeline) t.currentDayOrder else existing.currentDayOrder,
+            totalInstructionalDays = if (hasMeaningfulTimeline) t.totalInstructionalDays else existing.totalInstructionalDays,
+            completedInstructionalDays = if (hasMeaningfulTimeline) t.completedInstructionalDays else existing.completedInstructionalDays,
+            remainingHolidays = if (hasMeaningfulTimeline) t.remainingHolidays else existing.remainingHolidays,
+            lastSyncedEpochMs = mergedSyncMs,
+            isSampleData = false
+        )
+    }
+
+    return existing.copy(
+        name = incomingName.ifBlank { existing.name },
+        registerNumber = incomingReg.ifBlank { existing.registerNumber },
+        program = p.program.ifBlank { existing.program },
+        department = p.department.ifBlank { existing.department },
+        semester = p.semester.ifBlank { existing.semester },
+        batch = p.batch.ifBlank { existing.batch },
+        email = p.email.ifBlank { existing.email },
+        gender = p.gender.ifBlank { existing.gender },
+        dateOfBirth = p.dateOfBirth.ifBlank { existing.dateOfBirth },
+        institutionName = p.institutionName.ifBlank { existing.institutionName },
+        classSection = p.classSection.ifBlank { existing.classSection },
+        facultyAdvisor = p.facultyAdvisor.ifBlank { existing.facultyAdvisor },
+        phoneNumber = p.phoneNumber.ifBlank { existing.phoneNumber },
+        parentName = p.parentName.ifBlank { existing.parentName },
+        parentPhone = p.parentPhone.ifBlank { existing.parentPhone },
+        semesterStartLabel = if (hasMeaningfulTimeline) t.semesterStartLabel else existing.semesterStartLabel,
+        lastWorkingDayLabel = if (hasMeaningfulTimeline) t.lastWorkingDayLabel else existing.lastWorkingDayLabel,
+        currentDayOrder = if (hasMeaningfulTimeline) t.currentDayOrder else existing.currentDayOrder,
+        totalInstructionalDays = if (hasMeaningfulTimeline) t.totalInstructionalDays else existing.totalInstructionalDays,
+        completedInstructionalDays = if (hasMeaningfulTimeline) t.completedInstructionalDays else existing.completedInstructionalDays,
+        remainingHolidays = if (hasMeaningfulTimeline) t.remainingHolidays else existing.remainingHolidays,
+        lastSyncedEpochMs = mergedSyncMs,
+        isSampleData = false
+    )
+}
+
+internal fun SubjectAttendance.toAttendanceEntity() = AttendanceEntity(
+    courseCode = courseCode,
+    courseTitle = courseTitle,
+    category = category,
+    faculty = resolvedFaculty,
+    slot = slot,
+    room = room,
+    conductedHours = conductedHours,
+    absentHours = absentHours,
+    credits = credits
+)
+
+internal fun SubjectMarks.toMarksEntity(json: Json) = MarksEntity(
+    courseCode = courseCode,
+    courseTitle = courseTitle,
+    courseType = courseType,
+    credits = credits,
+    componentsJson = json.encodeToString(components),
+    facultyName = facultyName
+)
+
+internal fun TimetableSlot.toTimetableEntity() = TimetableSlotEntity(
+    id = id,
+    dayOrder = dayOrder,
+    hourOrder = hourOrder,
+    timeSlot = timeSlot,
+    courseCode = courseCode,
+    courseTitle = courseTitle,
+    room = room,
+    slotCode = slotCode,
+    statusName = status.name,
+    facultyName = facultyName
+)
+
+internal fun CalendarDayOrder.toCalendarDayEntity() = CalendarDayEntity(
+    dayOfMonth = dayOfMonth,
+    monthLabel = monthLabel,
+    dayOrder = dayOrder,
+    isHoliday = isHoliday,
+    isWeekend = isWeekend,
+    isToday = isToday,
+    note = note,
+    year = year,
+    month = month
+)

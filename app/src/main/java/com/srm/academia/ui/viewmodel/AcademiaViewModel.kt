@@ -9,6 +9,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.srm.academia.data.local.AcademiaDatabase
+import com.srm.academia.data.local.PortalBackendMode
+import com.srm.academia.data.local.PortalSessionDiagnostics
 import com.srm.academia.data.local.PortalSessionStore
 import com.srm.academia.data.local.PreferencesManager
 import com.srm.academia.data.local.SampleDataProvider
@@ -102,6 +104,10 @@ data class AcademiaUiState(
     val isLoadingCaptcha: Boolean = false,
     val captchaError: String? = null,
     val isSessionExpired: Boolean = false,
+    val portalBackendMode: PortalBackendMode = PortalBackendMode.AUTO,
+    val lastPortalEmailHint: String = "",
+    val backgroundKeepAliveEnabled: Boolean = true,
+    val sessionDiagnostics: PortalSessionDiagnostics = PortalSessionDiagnostics(),
     val statusBanner: String? = null,
     val lastVaultBackupMs: Long = 0L
 ) {
@@ -175,7 +181,12 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
         val attendanceUpdatesEnabled: Boolean,
         val taskMoneyDeadlinesEnabled: Boolean,
         val globalReminderCadence: ReminderCadenceConfig,
-        val onboardingCompleted: Boolean
+        val onboardingCompleted: Boolean,
+        val portalBackendMode: PortalBackendMode,
+        val persistedSessionExpired: Boolean,
+        val lastPortalEmailHint: String,
+        val backgroundKeepAliveEnabled: Boolean,
+        val sessionDiagnostics: PortalSessionDiagnostics
     )
 
     private data class SettingsCoreBundle(
@@ -193,7 +204,20 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
         val dayOrderScheduleMode: DayOrderScheduleMode,
         val lastPortalSyncMs: Long,
         val globalReminderCadence: ReminderCadenceConfig,
-        val onboardingCompleted: Boolean
+        val onboardingCompleted: Boolean,
+        val portalBackendMode: PortalBackendMode,
+        val persistedSessionExpired: Boolean,
+        val lastPortalEmailHint: String,
+        val backgroundKeepAliveEnabled: Boolean,
+        val sessionDiagnostics: PortalSessionDiagnostics
+    )
+
+    private data class PortalSessionPrefsMeta(
+        val mode: PortalBackendMode,
+        val expired: Boolean,
+        val emailHint: String,
+        val keepAliveEnabled: Boolean,
+        val diagnostics: PortalSessionDiagnostics
     )
 
     private val slatePrefsBundleFlow = combine(
@@ -212,15 +236,34 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
                 dayOrderScheduleMode = scheduleMode,
                 lastPortalSyncMs = lastSyncMs,
                 globalReminderCadence = ReminderCadenceConfig(),
-                onboardingCompleted = true
+                onboardingCompleted = true,
+                portalBackendMode = PortalBackendMode.AUTO,
+                persistedSessionExpired = false,
+                lastPortalEmailHint = "",
+                backgroundKeepAliveEnabled = true,
+                sessionDiagnostics = PortalSessionDiagnostics()
             )
         },
         repository.globalReminderCadenceFlow,
-        repository.onboardingCompletedFlow
-    ) { base, cadence, onboardingDone ->
+        repository.onboardingCompletedFlow,
+        combine(
+            repository.portalBackendModeFlow,
+            repository.portalSessionExpiredFlow,
+            repository.lastPortalEmailHintFlow,
+            repository.backgroundKeepAliveEnabledFlow,
+            repository.portalSessionDiagnosticsFlow
+        ) { mode, expired, emailHint, keepAliveEnabled, diagnostics ->
+            PortalSessionPrefsMeta(mode, expired, emailHint, keepAliveEnabled, diagnostics)
+        }
+    ) { base, cadence, onboardingDone, portalMeta ->
         base.copy(
             globalReminderCadence = cadence,
-            onboardingCompleted = onboardingDone
+            onboardingCompleted = onboardingDone,
+            portalBackendMode = portalMeta.mode,
+            persistedSessionExpired = portalMeta.expired,
+            lastPortalEmailHint = portalMeta.emailHint,
+            backgroundKeepAliveEnabled = portalMeta.keepAliveEnabled,
+            sessionDiagnostics = portalMeta.diagnostics
         )
     }
 
@@ -276,7 +319,12 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
             attendanceUpdatesEnabled = notifToggles.attendanceUpdatesEnabled,
             taskMoneyDeadlinesEnabled = notifToggles.taskMoneyDeadlinesEnabled,
             globalReminderCadence = slatePrefs.globalReminderCadence,
-            onboardingCompleted = slatePrefs.onboardingCompleted
+            onboardingCompleted = slatePrefs.onboardingCompleted,
+            portalBackendMode = slatePrefs.portalBackendMode,
+            persistedSessionExpired = slatePrefs.persistedSessionExpired,
+            lastPortalEmailHint = slatePrefs.lastPortalEmailHint,
+            backgroundKeepAliveEnabled = slatePrefs.backgroundKeepAliveEnabled,
+            sessionDiagnostics = slatePrefs.sessionDiagnostics
         )
     }
 
@@ -361,7 +409,11 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
             captchaImageBytes = local.captchaImageBytes,
             isLoadingCaptcha = local.isLoadingCaptcha,
             captchaError = local.captchaError,
-            isSessionExpired = local.isSessionExpired,
+            isSessionExpired = local.isSessionExpired || settings.persistedSessionExpired,
+            portalBackendMode = settings.portalBackendMode,
+            lastPortalEmailHint = settings.lastPortalEmailHint,
+            backgroundKeepAliveEnabled = settings.backgroundKeepAliveEnabled,
+            sessionDiagnostics = settings.sessionDiagnostics,
             statusBanner = local.statusBanner,
             lastVaultBackupMs = lastVaultBackupMs
         )
@@ -375,9 +427,13 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
     )
 
     init {
-        PortalSyncWorker.schedulePeriodicSync(application)
         SlateVaultStorage.initTimestamp(application)
         viewModelScope.launch {
+            var hydratedSnap: com.srm.academia.data.model.AcademiaSnapshot? = null
+            var customUrl = ""
+            var lastSyncMs = 0L
+            var alreadyExpired = false
+            var keepAliveEnabled = true
             try {
                 val restoredFromVault = SlateVaultStorage.autoRestoreIfInternalEmpty(getApplication())
                 repository.syncThemeMirror()
@@ -387,10 +443,23 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
                         it.copy(statusBanner = "Restored Tasks & Money from Slate Vault")
                     }
                 }
-                val snap = repository.snapshotFlow.firstOrNull()
-                val customUrl = repository.customApiBaseUrlFlow.firstOrNull().orEmpty()
-                if (snap != null && !snap.isSampleData && hasResumablePortalAuth(customUrl)) {
-                    performSilentRefresh(fallbackUserId = snap.profile.registerNumber, showFeedback = true)
+                hydratedSnap = repository.snapshotFlow.firstOrNull()
+                customUrl = repository.customApiBaseUrlFlow.firstOrNull().orEmpty()
+                lastSyncMs = repository.lastPortalSyncMsFlow.firstOrNull() ?: 0L
+                alreadyExpired = repository.portalSessionExpiredFlow.firstOrNull() ?: false
+                keepAliveEnabled = repository.backgroundKeepAliveEnabledFlow.firstOrNull() ?: true
+                val hasActiveSignedIn = hydratedSnap != null &&
+                    !hydratedSnap.isSampleData &&
+                    hasResumablePortalAuth(customUrl)
+                if (PortalSyncPolicy.shouldScheduleBackgroundKeepAlive(
+                        hasSignedInSession = hasActiveSignedIn,
+                        keepAliveEnabled = keepAliveEnabled,
+                        isSessionExpired = alreadyExpired
+                    )
+                ) {
+                    PortalSyncWorker.schedulePeriodicSync(application)
+                } else {
+                    PortalSyncWorker.cancelScheduledSync(application)
                 }
                 ClassNotificationScheduler.rescheduleFromDatabase(getApplication())
                 SlateDeadlineScheduler.rescheduleAll(getApplication())
@@ -401,6 +470,22 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
                         isBootHydrating = false,
                         showPermissionsOnboarding = !onboardingDone
                     )
+                }
+            }
+            // Cache-first UI is now interactive; refresh portal data asynchronously only when cooldown elapsed and not already known expired.
+            val currentSnap = hydratedSnap
+            val (savedId, savedPwd) = sessionStore.getSavedCredentials()
+            val hasCreds = savedId.isNotBlank() && savedPwd.isNotEmpty()
+            val skipKnownExpired = alreadyExpired && customUrl.isBlank() && !hasCreds
+            val shouldSyncOnBoot = !skipKnownExpired && currentSnap != null && PortalSyncPolicy.shouldTriggerOnStartSync(
+                lastSyncEpochMs = lastSyncMs,
+                nowEpochMs = System.currentTimeMillis(),
+                hasSignedInSession = !currentSnap.isSampleData && hasResumablePortalAuth(customUrl),
+                isSyncInProgress = repository.isSyncLocked || localUiState.value.isRefreshingPortal
+            )
+            if (shouldSyncOnBoot) {
+                launch {
+                    performSilentRefresh(fallbackUserId = currentSnap!!.profile.registerNumber, showFeedback = false)
                 }
             }
         }
@@ -448,7 +533,16 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
     fun requestManualPortalSync() {
         val state = uiState.value
         if (repository.isSyncLocked || state.isRefreshingPortal) return
-        if (state.snapshot.isSampleData && !hasResumablePortalAuth(state.customApiBaseUrl)) {
+        val (savedId, savedPwd) = sessionStore.getSavedCredentials()
+        val hasCreds = savedId.isNotBlank() && savedPwd.isNotEmpty()
+        if (PortalSyncPolicy.shouldOpenLoginDirectlyOnManualSync(
+                isSampleData = state.snapshot.isSampleData,
+                hasResumableAuth = hasResumablePortalAuth(state.customApiBaseUrl),
+                isKnownExpired = state.isSessionExpired,
+                hasCustomApiUrl = state.customApiBaseUrl.isNotBlank(),
+                hasSavedCredentials = hasCreds
+            )
+        ) {
             localUiState.update {
                 it.copy(
                     showSettingsSheet = false,
@@ -522,6 +616,7 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
 
     suspend fun runForegroundKeepAliveIfDue() {
         val state = uiState.value
+        if (!state.backgroundKeepAliveEnabled) return
         val hasActiveSession = !state.snapshot.isSampleData &&
             sessionStore.cookieJar.hasSavedSession() &&
             state.customApiBaseUrl.isBlank()
@@ -555,8 +650,18 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun onAppResume() {
+        viewModelScope.launch {
+            runForegroundKeepAliveIfDue()
+        }
+        triggerOnStartAutoSyncIfNeeded()
+    }
+
     fun triggerOnStartAutoSyncIfNeeded() {
         val state = uiState.value
+        val (savedId, savedPwd) = sessionStore.getSavedCredentials()
+        val hasCreds = savedId.isNotBlank() && savedPwd.isNotEmpty()
+        if (state.isSessionExpired && state.customApiBaseUrl.isBlank() && !hasCreds) return
         val hasSignedSession = !state.snapshot.isSampleData && hasResumablePortalAuth(state.customApiBaseUrl)
         val shouldSync = PortalSyncPolicy.shouldTriggerOnStartSync(
             lastSyncEpochMs = state.lastPortalSyncMs,
@@ -572,12 +677,27 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
 
     fun pullRefreshPortal() {
         val state = uiState.value
-        if (state.snapshot.isSampleData || !hasResumablePortalAuth(state.customApiBaseUrl)) {
+        val (savedId, savedPwd) = sessionStore.getSavedCredentials()
+        val hasCreds = savedId.isNotBlank() && savedPwd.isNotEmpty()
+        if (PortalSyncPolicy.shouldOpenLoginDirectlyOnManualSync(
+                isSampleData = state.snapshot.isSampleData,
+                hasResumableAuth = hasResumablePortalAuth(state.customApiBaseUrl),
+                isKnownExpired = state.isSessionExpired,
+                hasCustomApiUrl = state.customApiBaseUrl.isNotBlank(),
+                hasSavedCredentials = hasCreds
+            )
+        ) {
             setLoginDialogVisible(true)
             return
         }
         viewModelScope.launch {
             performSilentRefresh(fallbackUserId = state.snapshot.profile.registerNumber, showFeedback = true)
+        }
+    }
+
+    fun setBackgroundKeepAliveEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBackgroundKeepAliveEnabled(enabled)
         }
     }
 
@@ -1086,7 +1206,7 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun signOutAndWipePortalData() {
+    fun signOutAndWipePortalData(openLogin: Boolean = false) {
         viewModelScope.launch {
             lastPortalTouchMs = 0L
             repository.signOutAndWipePortalData()
@@ -1095,7 +1215,7 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
             localUiState.update {
                 it.copy(
                     showSettingsSheet = false,
-                    showLoginDialog = false,
+                    showLoginDialog = openLogin,
                     showProfileScreen = false,
                     simulatedCourseMarks = emptyMap(),
                     simulatedSkipDays = 0,
@@ -1167,7 +1287,17 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 showLoginDialog = visible,
                 isModuleMenuOpen = false,
+                captchaError = if (!visible) null else it.captchaError,
                 syncState = if (!visible && it.syncState !is SyncState.Syncing) SyncState.Idle else it.syncState
+            )
+        }
+    }
+
+    fun clearSyncStateError() {
+        localUiState.update {
+            it.copy(
+                captchaError = null,
+                syncState = if (it.syncState is SyncState.Error) SyncState.Idle else it.syncState
             )
         }
     }
@@ -1190,6 +1320,32 @@ class AcademiaViewModel(application: Application) : AndroidViewModel(application
 
     fun clearBanner() {
         localUiState.update { it.copy(statusBanner = null) }
+    }
+
+    fun applyAuthenticatedSnapshot(
+        loginId: String,
+        snapshot: com.srm.academia.data.model.AcademiaSnapshot
+    ) {
+        viewModelScope.launch {
+            repository.saveDirectScrapedSnapshot(loginId, snapshot) { syncState ->
+                localUiState.update { state ->
+                    val shouldClose = syncState is SyncState.Success
+                    state.copy(
+                        syncState = syncState,
+                        showLoginDialog = if (shouldClose) false else state.showLoginDialog,
+                        isSessionExpired = if (shouldClose) false else state.isSessionExpired,
+                        statusBanner = if (syncState is SyncState.Success) syncState.message else state.statusBanner
+                    )
+                }
+                if (syncState is SyncState.Success) {
+                    lastPortalTouchMs = System.currentTimeMillis()
+                    viewModelScope.launch {
+                        ClassNotificationScheduler.rescheduleFromDatabase(getApplication())
+                        SlateWidgetUpdater.updateAllWidgets(getApplication())
+                    }
+                }
+            }
+        }
     }
 
     fun syncWithAuthenticatedPortal(

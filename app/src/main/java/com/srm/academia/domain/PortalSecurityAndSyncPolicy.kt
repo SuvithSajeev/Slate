@@ -57,8 +57,9 @@ object PortalUrlSecurity {
 
 /**
  * Hybrid background + foreground sync schedule rules:
- * - ON_START cooldown = 10 minutes
- * - WorkManager periodic window = daytime 08:00..20:59 local time, 1-hour interval + exponential backoff
+ * - ON_START / ON_RESUME cooldown = 10 minutes
+ * - WorkManager periodic keep-alive = daytime 08:00..20:59 local time, 15-minute interval + exponential backoff
+ * - Background full data refresh staleness threshold = 60 minutes
  */
 object PortalSyncPolicy {
 
@@ -67,7 +68,9 @@ object PortalSyncPolicy {
     const val FOREGROUND_KEEP_ALIVE_POLL_MS: Long = 60L * 1000L
     const val CLASS_END_SYNC_WARM_WINDOW_MS: Long = 15L * 60L * 1000L
     const val CLASS_END_SYNC_DELAY_MINUTES: Long = 8L
+    const val WORKER_KEEP_ALIVE_INTERVAL_MINUTES: Long = 15L
     const val WORKER_INTERVAL_HOURS: Long = 1L
+    const val BACKGROUND_DATA_REFRESH_INTERVAL_MS: Long = 60L * 60L * 1000L
     const val WORKER_BACKOFF_INITIAL_SECONDS: Long = 60L
 
     fun isDaytimeSyncWindow(localTime: LocalTime = LocalTime.now()): Boolean {
@@ -99,6 +102,30 @@ object PortalSyncPolicy {
         return elapsed < 0L || elapsed >= FOREGROUND_KEEP_ALIVE_INTERVAL_MS
     }
 
+    fun shouldScheduleBackgroundKeepAlive(
+        hasSignedInSession: Boolean,
+        keepAliveEnabled: Boolean,
+        isSessionExpired: Boolean
+    ): Boolean = hasSignedInSession && keepAliveEnabled && !isSessionExpired
+
+    fun shouldRunWorkerKeepAlive(
+        isDaytime: Boolean,
+        keepAliveEnabled: Boolean,
+        hasSignedInSession: Boolean,
+        isSessionExpired: Boolean
+    ): Boolean = isDaytime && keepAliveEnabled && hasSignedInSession && !isSessionExpired
+
+    fun shouldOpenLoginDirectlyOnManualSync(
+        isSampleData: Boolean,
+        hasResumableAuth: Boolean,
+        isKnownExpired: Boolean,
+        hasCustomApiUrl: Boolean,
+        hasSavedCredentials: Boolean
+    ): Boolean {
+        if (isSampleData && !hasResumableAuth) return true
+        return isKnownExpired && !hasCustomApiUrl && !hasSavedCredentials
+    }
+
     fun shouldScheduleClassEndOpportunisticSync(
         lastPortalTouchEpochMs: Long,
         nowEpochMs: Long,
@@ -111,6 +138,16 @@ object PortalSyncPolicy {
         if (lastPortalTouchEpochMs <= 0L) return false
         val elapsed = nowEpochMs - lastPortalTouchEpochMs
         return elapsed in 0L..CLASS_END_SYNC_WARM_WINDOW_MS
+    }
+
+    fun shouldFetchFullSnapshotInBackground(
+        lastSyncEpochMs: Long,
+        nowEpochMs: Long,
+        forceRefresh: Boolean = false
+    ): Boolean {
+        if (forceRefresh || lastSyncEpochMs <= 0L) return true
+        val elapsed = nowEpochMs - lastSyncEpochMs
+        return elapsed < 0L || elapsed >= BACKGROUND_DATA_REFRESH_INTERVAL_MS
     }
 }
 

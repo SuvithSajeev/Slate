@@ -9,6 +9,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -29,6 +30,43 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "srm_preferences")
+
+enum class PortalBackendMode {
+    AUTO,
+    ACADEMIA,
+    STUDENT_PORTAL
+}
+
+/**
+ * Strictly sanitized diagnostic metadata for background session keep-alive behavior.
+ * Contains zero cookie values, JSESSIONIDs, URL query tokens, or credentials.
+ */
+data class PortalSessionDiagnostics(
+    val sessionIssuedAtMs: Long = 0L,
+    val lastPingEpochMs: Long = 0L,
+    val lastPingOutcome: String = "",
+    val lastNetworkType: String = ""
+) {
+    companion object {
+        private val ALLOWED_OUTCOMES = setOf(
+            "200 OK",
+            "youLogin.jsp",
+            "401",
+            "403",
+            "5xx",
+            "network",
+            "parse_error",
+            "paused"
+        )
+        private val ALLOWED_NETWORKS = setOf("Wi-Fi", "Cellular", "Other", "Offline")
+
+        fun sanitizeOutcome(raw: String): String =
+            raw.trim().takeIf { it in ALLOWED_OUTCOMES } ?: "network"
+
+        fun sanitizeNetworkType(raw: String): String =
+            raw.trim().takeIf { it in ALLOWED_NETWORKS } ?: "Other"
+    }
+}
 
 /**
  * Stores UI theme preferences, optional Custom JSON API Base URL, Semester Start Date,
@@ -58,6 +96,16 @@ class PreferencesManager(private val context: Context) {
         val TASK_MONEY_DEADLINES_ENABLED = booleanPreferencesKey("task_money_deadlines_enabled")
         val WELCOMED_REGISTER_ID = stringPreferencesKey("welcomed_srm_register_id")
         val PENDING_LOGIN_VERIFICATION = booleanPreferencesKey("pending_login_verification")
+        val PORTAL_BACKEND_MODE = stringPreferencesKey("portal_backend_mode")
+        val PORTAL_SESSION_EXPIRED = booleanPreferencesKey("portal_session_expired")
+        val LAST_PORTAL_EMAIL_HINT = stringPreferencesKey("last_portal_email_hint")
+        val BACKGROUND_KEEP_ALIVE_ENABLED = booleanPreferencesKey("background_keep_alive_enabled")
+        val SESSION_ISSUED_AT_MS = longPreferencesKey("portal_session_issued_at_ms")
+        val LAST_PING_MS = longPreferencesKey("portal_last_ping_ms")
+        val LAST_PING_OUTCOME = stringPreferencesKey("portal_last_ping_outcome")
+        val LAST_PING_NET_TYPE = stringPreferencesKey("portal_last_ping_net_type")
+        val PREVIOUS_CGPA = doublePreferencesKey("previous_cgpa")
+        val COMPLETED_CREDITS = doublePreferencesKey("completed_credits")
     }
 
     val appearanceModeFlow: Flow<AppearanceMode> = context.dataStore.data.map { prefs ->
@@ -153,6 +201,102 @@ class PreferencesManager(private val context: Context) {
 
     val pendingLoginVerificationFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[Keys.PENDING_LOGIN_VERIFICATION] ?: false
+    }
+
+    val portalBackendModeFlow: Flow<PortalBackendMode> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.PORTAL_BACKEND_MODE]
+        runCatching { PortalBackendMode.valueOf(raw ?: PortalBackendMode.AUTO.name) }
+            .getOrDefault(PortalBackendMode.AUTO)
+    }
+
+    val portalSessionExpiredFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.PORTAL_SESSION_EXPIRED] ?: false
+    }
+
+    val lastPortalEmailHintFlow: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LAST_PORTAL_EMAIL_HINT] ?: ""
+    }
+
+    val backgroundKeepAliveEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.BACKGROUND_KEEP_ALIVE_ENABLED] ?: true
+    }
+
+    val portalSessionDiagnosticsFlow: Flow<PortalSessionDiagnostics> = context.dataStore.data.map { prefs ->
+        PortalSessionDiagnostics(
+            sessionIssuedAtMs = prefs[Keys.SESSION_ISSUED_AT_MS] ?: 0L,
+            lastPingEpochMs = prefs[Keys.LAST_PING_MS] ?: 0L,
+            lastPingOutcome = prefs[Keys.LAST_PING_OUTCOME] ?: "",
+            lastNetworkType = prefs[Keys.LAST_PING_NET_TYPE] ?: ""
+        )
+    }
+
+    val previousCgpaFlow: Flow<Double?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.PREVIOUS_CGPA]
+    }
+
+    val completedCreditsFlow: Flow<Double?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.COMPLETED_CREDITS]
+    }
+
+    suspend fun setPortalBackendMode(mode: PortalBackendMode) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.PORTAL_BACKEND_MODE] = mode.name
+        }
+    }
+
+    suspend fun setPortalSessionExpired(expired: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.PORTAL_SESSION_EXPIRED] = expired
+        }
+    }
+
+    suspend fun setLastPortalEmailHint(email: String) {
+        val clean = email.trim()
+        if (!clean.contains('@')) return
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LAST_PORTAL_EMAIL_HINT] = clean
+        }
+    }
+
+    suspend fun setBackgroundKeepAliveEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BACKGROUND_KEEP_ALIVE_ENABLED] = enabled
+        }
+    }
+
+    suspend fun recordSessionIssued(epochMs: Long, networkType: String) {
+        val cleanNet = PortalSessionDiagnostics.sanitizeNetworkType(networkType)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SESSION_ISSUED_AT_MS] = epochMs.coerceAtLeast(0L)
+            prefs[Keys.LAST_PING_MS] = epochMs.coerceAtLeast(0L)
+            prefs[Keys.LAST_PING_OUTCOME] = "200 OK"
+            prefs[Keys.LAST_PING_NET_TYPE] = cleanNet
+        }
+    }
+
+    suspend fun recordKeepAlivePing(epochMs: Long, sanitizedOutcome: String, networkType: String) {
+        val cleanOutcome = PortalSessionDiagnostics.sanitizeOutcome(sanitizedOutcome)
+        val cleanNet = PortalSessionDiagnostics.sanitizeNetworkType(networkType)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LAST_PING_MS] = epochMs.coerceAtLeast(0L)
+            prefs[Keys.LAST_PING_OUTCOME] = cleanOutcome
+            prefs[Keys.LAST_PING_NET_TYPE] = cleanNet
+        }
+    }
+
+    suspend fun setPriorAcademicStats(cgpa: Double?, credits: Double?) {
+        context.dataStore.edit { prefs ->
+            if (cgpa != null && cgpa > 0.0) {
+                prefs[Keys.PREVIOUS_CGPA] = cgpa.coerceIn(0.0, 10.0)
+            } else {
+                prefs.remove(Keys.PREVIOUS_CGPA)
+            }
+            if (credits != null && credits > 0.0) {
+                prefs[Keys.COMPLETED_CREDITS] = credits.coerceAtLeast(0.0)
+            } else {
+                prefs.remove(Keys.COMPLETED_CREDITS)
+            }
+        }
     }
 
     private fun decodeCadenceOrDefault(raw: String): ReminderCadenceConfig {
@@ -465,6 +609,15 @@ class PreferencesManager(private val context: Context) {
             prefs.remove(Keys.LAST_PORTAL_SYNC_MS)
             prefs.remove(Keys.WELCOMED_REGISTER_ID)
             prefs.remove(Keys.PENDING_LOGIN_VERIFICATION)
+            prefs.remove(Keys.PORTAL_BACKEND_MODE)
+            prefs.remove(Keys.PORTAL_SESSION_EXPIRED)
+            prefs.remove(Keys.LAST_PORTAL_EMAIL_HINT)
+            prefs.remove(Keys.SESSION_ISSUED_AT_MS)
+            prefs.remove(Keys.LAST_PING_MS)
+            prefs.remove(Keys.LAST_PING_OUTCOME)
+            prefs.remove(Keys.LAST_PING_NET_TYPE)
+            prefs.remove(Keys.PREVIOUS_CGPA)
+            prefs.remove(Keys.COMPLETED_CREDITS)
         }
     }
 }

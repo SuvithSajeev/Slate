@@ -9,6 +9,9 @@ import android.content.Context
 import com.srm.academia.data.local.AcademiaDao
 import com.srm.academia.data.local.ImportedSlateBackup
 import com.srm.academia.data.local.JsonBackupManager
+import com.srm.academia.data.local.PortalBackendMode
+import com.srm.academia.data.local.PortalNetworkClassifier
+import com.srm.academia.data.local.PortalSessionDiagnostics
 import com.srm.academia.data.local.PortalSessionStore
 import com.srm.academia.data.local.PortalSyncCoordinator
 import com.srm.academia.data.local.PreferencesManager
@@ -73,6 +76,11 @@ class AcademiaRepository(
     val attendanceUpdatesEnabledFlow: Flow<Boolean> = preferences.attendanceUpdatesEnabledFlow
     val taskMoneyDeadlinesEnabledFlow: Flow<Boolean> = preferences.taskMoneyDeadlinesEnabledFlow
     val pendingLoginVerificationFlow: Flow<Boolean> = preferences.pendingLoginVerificationFlow
+    val portalBackendModeFlow: Flow<PortalBackendMode> = preferences.portalBackendModeFlow
+    val portalSessionExpiredFlow: Flow<Boolean> = preferences.portalSessionExpiredFlow
+    val lastPortalEmailHintFlow: Flow<String> = preferences.lastPortalEmailHintFlow
+    val backgroundKeepAliveEnabledFlow: Flow<Boolean> = preferences.backgroundKeepAliveEnabledFlow
+    val portalSessionDiagnosticsFlow: Flow<PortalSessionDiagnostics> = preferences.portalSessionDiagnosticsFlow
 
     suspend fun syncThemeMirror() {
         preferences.syncThemeMirror()
@@ -81,13 +89,13 @@ class AcademiaRepository(
 
     suspend fun seedIfEmpty() {
         if (dao.profileCount() == 0) {
-            dao.replaceSnapshot(SampleDataProvider.createGuestSnapshot())
+            dao.wipeAndReplaceSnapshot(SampleDataProvider.createGuestSnapshot())
             appContext?.let(SlateWidgetUpdater::updateAll)
         }
     }
 
     suspend fun resetToSampleData() {
-        dao.replaceSnapshot(SampleDataProvider.createGuestSnapshot())
+        dao.wipeAndReplaceSnapshot(SampleDataProvider.createGuestSnapshot())
         appContext?.let(SlateWidgetUpdater::updateAll)
     }
 
@@ -95,8 +103,16 @@ class AcademiaRepository(
         syncMutex.withLock {
             sessionStore?.cookieJar?.clear()
             sessionStore?.clearCredentials()
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                runCatching {
+                    val cm = android.webkit.CookieManager.getInstance()
+                    cm.removeAllCookies(null)
+                    cm.flush()
+                }
+            }
+            appContext?.let(com.srm.academia.data.remote.PortalSyncWorker::cancelScheduledSync)
             preferences.clearPortalSpecificState()
-            dao.replaceSnapshot(SampleDataProvider.createGuestSnapshot())
+            dao.wipeAndReplaceSnapshot(SampleDataProvider.createGuestSnapshot())
             appContext?.let(SlateWidgetUpdater::updateAll)
         }
     }
@@ -156,6 +172,20 @@ class AcademiaRepository(
 
     suspend fun setTaskMoneyDeadlinesEnabled(enabled: Boolean) {
         preferences.setTaskMoneyDeadlinesEnabled(enabled)
+    }
+
+    suspend fun setBackgroundKeepAliveEnabled(enabled: Boolean) {
+        preferences.setBackgroundKeepAliveEnabled(enabled)
+        val ctx = appContext ?: return
+        if (enabled) {
+            val snap = snapshotFlow.firstOrNull()
+            val expired = portalSessionExpiredFlow.firstOrNull() ?: false
+            if (snap != null && !snap.isSampleData && !expired && sessionStore?.cookieJar?.hasSavedSession() == true) {
+                com.srm.academia.data.remote.PortalSyncWorker.schedulePeriodicSync(ctx)
+            }
+        } else {
+            com.srm.academia.data.remote.PortalSyncWorker.cancelScheduledSync(ctx)
+        }
     }
 
     suspend fun triggerPendingLoginVerificationIfAny() {
@@ -231,11 +261,25 @@ class AcademiaRepository(
         val jar = sessionStore?.cookieJar ?: return SilentSessionStatus.NO_SAVED_SESSION
         if (syncMutex.isLocked) return SilentSessionStatus.NETWORK_UNAVAILABLE
         return syncMutex.withLock {
-            val status = scraper.pingKeepAlive(jar)
-            if (status == SilentSessionStatus.SYNCED) {
-                jar.recordPortalTouchMs()
+            val nowMs = System.currentTimeMillis()
+            val netType = PortalNetworkClassifier.detectNetworkType(appContext)
+            val ping = scraper.pingKeepAliveDetailed(jar)
+            if (ping.status != SilentSessionStatus.NO_SAVED_SESSION) {
+                preferences.recordKeepAlivePing(nowMs, ping.sanitizedOutcome, netType)
             }
-            status
+            when (ping.status) {
+                SilentSessionStatus.SYNCED -> {
+                    jar.recordPortalTouchMs()
+                    preferences.setPortalSessionExpired(false)
+                }
+                SilentSessionStatus.EXPIRED,
+                SilentSessionStatus.INVALID_CREDENTIALS -> {
+                    preferences.setPortalSessionExpired(true)
+                    appContext?.let(com.srm.academia.data.remote.PortalSyncWorker::cancelScheduledSync)
+                }
+                else -> Unit
+            }
+            ping.status
         }
     }
 
@@ -246,22 +290,39 @@ class AcademiaRepository(
             val previousSnapshot = dao.observeSnapshot().firstOrNull()
             val savedCreds = sessionStore.getSavedCredentials()
             val customApiUrl = preferences.customApiBaseUrlFlow.firstOrNull().orEmpty()
+            val backendMode = preferences.portalBackendModeFlow.firstOrNull() ?: PortalBackendMode.AUTO
+            val nowMs = System.currentTimeMillis()
+            val netType = PortalNetworkClassifier.detectNetworkType(appContext)
             val result = scraper.trySilentSessionSync(
                 cookieJar = jar,
                 fallbackUserId = fallbackUserId,
                 savedCredentials = savedCreds,
-                customApiBaseUrl = customApiUrl
+                customApiBaseUrl = customApiUrl,
+                backendMode = backendMode
             )
             if (result.status == SilentSessionStatus.SYNCED && result.snapshot != null &&
                 (result.snapshot.attendance.isNotEmpty() || result.snapshot.marks.isNotEmpty())
             ) {
                 jar.recordPortalTouchMs()
+                preferences.setPortalSessionExpired(false)
+                preferences.recordKeepAlivePing(nowMs, "200 OK", netType)
+                preferences.setLastPortalEmailHint(result.snapshot.profile.email)
                 dao.replaceSnapshot(result.snapshot)
                 preferences.setLastPortalSyncMs(System.currentTimeMillis())
                 notifyAttendanceDiffIfChanged(previousSnapshot, result.snapshot)
                 appContext?.let(SlateWidgetUpdater::updateAll)
             } else if (result.status == SilentSessionStatus.SYNCED) {
                 jar.recordPortalTouchMs()
+                preferences.setPortalSessionExpired(false)
+                preferences.recordKeepAlivePing(nowMs, "200 OK", netType)
+            } else if (result.status == SilentSessionStatus.EXPIRED || result.status == SilentSessionStatus.INVALID_CREDENTIALS) {
+                preferences.recordKeepAlivePing(nowMs, "youLogin.jsp", netType)
+                preferences.setPortalSessionExpired(true)
+                appContext?.let(com.srm.academia.data.remote.PortalSyncWorker::cancelScheduledSync)
+            } else if (result.status == SilentSessionStatus.NETWORK_UNAVAILABLE) {
+                preferences.recordKeepAlivePing(nowMs, "network", netType)
+            } else if (result.status == SilentSessionStatus.PARSE_ERROR) {
+                preferences.recordKeepAlivePing(nowMs, "parse_error", netType)
             }
             result
         }
@@ -269,6 +330,42 @@ class AcademiaRepository(
 
     suspend fun loadPortalCaptcha(refresh: Boolean): CaptchaLoadResult {
         return scraper.preparePortalLoginSession(reuseExistingCookies = refresh)
+    }
+
+    suspend fun saveDirectScrapedSnapshot(
+        loginId: String,
+        snapshot: AcademiaSnapshot,
+        onState: (SyncState) -> Unit
+    ) {
+        syncMutex.withLock {
+            val previousSnapshot = dao.observeSnapshot().firstOrNull()
+            if (loginId.isNotBlank()) {
+                preferences.setLastEmail(loginId.trim())
+            }
+            preferences.setLastPortalEmailHint(snapshot.profile.email)
+            preferences.setPortalSessionExpired(false)
+            val nowMs = System.currentTimeMillis()
+            preferences.recordSessionIssued(nowMs, PortalNetworkClassifier.detectNetworkType(appContext))
+            sessionStore?.cookieJar?.recordPortalTouchMs()
+            dao.replaceSnapshot(snapshot)
+            preferences.setLastPortalSyncMs(nowMs)
+            notifyAttendanceDiffIfChanged(previousSnapshot, snapshot)
+            maybeScheduleNewLoginVerification(snapshot)
+            val keepAliveEnabled = preferences.backgroundKeepAliveEnabledFlow.firstOrNull() ?: true
+            appContext?.let {
+                if (keepAliveEnabled) {
+                    com.srm.academia.data.remote.PortalSyncWorker.schedulePeriodicSync(it)
+                } else {
+                    com.srm.academia.data.remote.PortalSyncWorker.cancelScheduledSync(it)
+                }
+                SlateWidgetUpdater.updateAll(it)
+            }
+            onState(
+                SyncState.Success(
+                    "Synced ${snapshot.profile.name} (${snapshot.attendance.size} courses)"
+                )
+            )
+        }
     }
 
     suspend fun syncWithAuthenticatedPortalSession(
@@ -300,14 +397,27 @@ class AcademiaRepository(
                     if (registerOrNetId.isNotBlank()) {
                         preferences.setLastEmail(registerOrNetId)
                     }
+                    preferences.setLastPortalEmailHint(outcome.snapshot.profile.email)
                     if (cookieHeader.isNotBlank()) {
                         sessionStore?.cookieJar?.importFromCookieManagerHeader(cookieHeader)
                     }
+                    preferences.setPortalBackendMode(PortalBackendMode.STUDENT_PORTAL)
+                    preferences.setPortalSessionExpired(false)
+                    val nowMs = System.currentTimeMillis()
+                    preferences.recordSessionIssued(nowMs, PortalNetworkClassifier.detectNetworkType(appContext))
                     dao.replaceSnapshot(outcome.snapshot)
-                    preferences.setLastPortalSyncMs(System.currentTimeMillis())
+                    preferences.setLastPortalSyncMs(nowMs)
                     notifyAttendanceDiffIfChanged(previousSnapshot, outcome.snapshot)
                     maybeScheduleNewLoginVerification(outcome.snapshot)
-                    appContext?.let(SlateWidgetUpdater::updateAll)
+                    val keepAliveEnabled = preferences.backgroundKeepAliveEnabledFlow.firstOrNull() ?: true
+                    appContext?.let {
+                        if (keepAliveEnabled) {
+                            com.srm.academia.data.remote.PortalSyncWorker.schedulePeriodicSync(it)
+                        } else {
+                            com.srm.academia.data.remote.PortalSyncWorker.cancelScheduledSync(it)
+                        }
+                        SlateWidgetUpdater.updateAll(it)
+                    }
                     onState(
                         SyncState.Success(
                             "Synced ${outcome.snapshot.profile.name} (${outcome.snapshot.attendance.size} courses)"
@@ -344,9 +454,13 @@ class AcademiaRepository(
                     onState(SyncState.Syncing(step))
                 }
             } else {
-                scraper.syncWithStudentPortal(registerOrNetId, password, captchaText) { step ->
-                    onState(SyncState.Syncing(step))
-                }
+                scraper.syncWithStudentPortal(
+                    registerOrNetId = registerOrNetId,
+                    password = password,
+                    captchaText = captchaText,
+                    persistToCookieJar = sessionStore?.cookieJar,
+                    onProgress = { step -> onState(SyncState.Syncing(step)) }
+                )
             }
 
             when (outcome) {
@@ -354,11 +468,27 @@ class AcademiaRepository(
                     if (registerOrNetId.isNotBlank()) {
                         preferences.setLastEmail(registerOrNetId)
                     }
+                    preferences.setLastPortalEmailHint(outcome.snapshot.profile.email)
+                    if (!useCustom) {
+                        sessionStore?.saveCredentials(registerOrNetId.trim(), password)
+                        preferences.setPortalBackendMode(PortalBackendMode.STUDENT_PORTAL)
+                    }
+                    preferences.setPortalSessionExpired(false)
+                    val nowMs = System.currentTimeMillis()
+                    preferences.recordSessionIssued(nowMs, PortalNetworkClassifier.detectNetworkType(appContext))
                     dao.replaceSnapshot(outcome.snapshot)
-                    preferences.setLastPortalSyncMs(System.currentTimeMillis())
+                    preferences.setLastPortalSyncMs(nowMs)
                     notifyAttendanceDiffIfChanged(previousSnapshot, outcome.snapshot)
                     maybeScheduleNewLoginVerification(outcome.snapshot)
-                    appContext?.let(SlateWidgetUpdater::updateAll)
+                    val keepAliveEnabled = preferences.backgroundKeepAliveEnabledFlow.firstOrNull() ?: true
+                    appContext?.let {
+                        if (keepAliveEnabled) {
+                            com.srm.academia.data.remote.PortalSyncWorker.schedulePeriodicSync(it)
+                        } else {
+                            com.srm.academia.data.remote.PortalSyncWorker.cancelScheduledSync(it)
+                        }
+                        SlateWidgetUpdater.updateAll(it)
+                    }
                     onState(
                         SyncState.Success(
                             "Synced ${outcome.snapshot.profile.name} (${outcome.snapshot.attendance.size} courses)"

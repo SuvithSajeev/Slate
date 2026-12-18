@@ -98,6 +98,7 @@ dependencies {
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     ksp(libs.androidx.room.compiler)
 
     implementation(libs.androidx.datastore.preferences)

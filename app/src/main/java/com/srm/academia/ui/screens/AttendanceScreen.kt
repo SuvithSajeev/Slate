@@ -76,6 +76,7 @@ import com.srm.academia.ui.components.SlateTopBarActions
 import com.srm.academia.ui.components.SmoothAreaSparkline
 import com.srm.academia.ui.components.StatusPill
 import com.srm.academia.ui.haptics.SlateHaptics
+import com.srm.academia.ui.theme.KospixDisplayFontFamily
 import com.srm.academia.ui.theme.LocalSrmTokens
 import com.srm.academia.ui.viewmodel.AcademiaUiState
 import java.util.Locale
@@ -91,6 +92,8 @@ fun AttendanceScreen(
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalSrmTokens.current
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    val dockClearance = com.srm.academia.ui.theme.LocalSlateDockClearance.current
     val view = LocalView.current
     val subjects = uiState.snapshot.attendance
     var selectedChartIdx by remember(subjects.size) { mutableIntStateOf(0) }
@@ -113,8 +116,13 @@ fun AttendanceScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(
+            start = layout.screenHorizontalPadding,
+            end = layout.screenHorizontalPadding,
+            top = 8.dp,
+            bottom = dockClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(layout.sectionGap)
     ) {
         item {
             SlateScreenHeader(
@@ -136,63 +144,60 @@ fun AttendanceScreen(
             }
         }
 
-        // Bento Summary Row: Electric Violet Overall Hero + Safe Margin Sparkline
+        // 3-Up Color-Blocked Bento KPI Strip: Overall % | Safe Margin | Subject Health
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Max)
-                    .defaultMinSize(minHeight = 128.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                HeroGradientCard(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    cornerRadius = 22.dp,
-                    contentPadding = PaddingValues(16.dp)
+            val overallTile: @Composable (Modifier) -> Unit = { tileMod ->
+                com.srm.academia.ui.components.BentoTile(
+                    modifier = tileMod,
+                    containerColor = tokens.bentoPrimaryContainer,
+                    contentColor = tokens.onBentoPrimary,
+                    borderColor = tokens.bentoPrimaryBorder,
+                    cornerRadius = layout.bentoSmallRadius,
+                    contentPadding = PaddingValues(layout.bentoTilePadding)
                 ) {
-                    val heroInkBrush = remember(tokens.heroInkGradientStart, tokens.heroInkGradientEnd) {
-                        Brush.linearGradient(
-                            colors = listOf(tokens.heroInkGradientStart, tokens.heroInkGradientEnd)
-                        )
-                    }
                     Column(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
                             text = "Overall",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha)
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = tokens.onBentoPrimary.copy(alpha = 0.74f)
                         )
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                        Column {
                             RollingTabularText(
                                 text = overallDisplay,
-                                style = MaterialTheme.typography.headlineLarge.copy(
-                                    fontSize = 30.sp,
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = KospixDisplayFontFamily,
+                                    fontSize = 22.sp,
                                     fontWeight = FontWeight.Bold,
-                                    brush = heroInkBrush
+                                    fontFeatureSettings = "tnum"
                                 ),
-                                color = tokens.heroChipText
+                                color = tokens.onBentoPrimary
                             )
                             Text(
-                                text = "$totalPresent / $totalConducted hrs",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha)
+                                text = "$totalPresent/$totalConducted hrs",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = tokens.onBentoPrimary.copy(alpha = 0.74f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
-
-                GlassCard(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    cornerRadius = 22.dp,
-                    contentPadding = PaddingValues(16.dp),
-                    hasAmbientGlow = true,
-                    glowOffsetFactor = Offset(0.85f, 0.25f),
+            }
+            val marginTile: @Composable (Modifier) -> Unit = { tileMod ->
+                val hasMargin = totalSafeMargin > 0
+                val marginBg = if (hasMargin) tokens.bentoMintContainer else tokens.bentoWarmContainer
+                val marginFg = if (hasMargin) tokens.onBentoMint else tokens.onBentoWarm
+                val marginBorder = if (hasMargin) tokens.bentoMintBorder else tokens.bentoWarmBorder
+                com.srm.academia.ui.components.BentoTile(
+                    modifier = tileMod,
+                    containerColor = marginBg,
+                    contentColor = marginFg,
+                    borderColor = marginBorder,
+                    cornerRadius = layout.bentoSmallRadius,
+                    contentPadding = PaddingValues(layout.bentoTilePadding),
                     onClick = onJumpToPlanner
                 ) {
                     Column(
@@ -205,29 +210,101 @@ fun AttendanceScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Safe Margin",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = tokens.textSecondary
+                                text = "Margin",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = marginFg.copy(alpha = 0.74f)
                             )
                             Icon(
                                 imageVector = Icons.Rounded.NorthEast,
                                 contentDescription = "Open Planner",
-                                tint = tokens.textSecondary,
-                                modifier = Modifier.size(15.dp)
+                                tint = marginFg.copy(alpha = 0.74f),
+                                modifier = Modifier.size(14.dp)
                             )
                         }
-                        Text(
-                            text = "+$totalSafeMargin hrs",
-                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                            color = tokens.textPrimary
-                        )
-                        SmoothAreaSparkline(
-                            points = sparkPoints,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(26.dp)
-                        )
+                        Column {
+                            Text(
+                                text = "+$totalSafeMargin h",
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = KospixDisplayFontFamily,
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = marginFg,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "Planner ›",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = marginFg.copy(alpha = 0.74f),
+                                maxLines = 1
+                            )
+                        }
                     }
+                }
+            }
+            val healthTile: @Composable (Modifier) -> Unit = { tileMod ->
+                com.srm.academia.ui.components.BentoTile(
+                    modifier = tileMod,
+                    containerColor = tokens.bentoInfoContainer,
+                    contentColor = tokens.onBentoInfo,
+                    borderColor = tokens.bentoInfoBorder,
+                    cornerRadius = layout.bentoSmallRadius,
+                    contentPadding = PaddingValues(layout.bentoTilePadding)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Status",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = tokens.onBentoInfo.copy(alpha = 0.74f)
+                        )
+                        Column {
+                            Text(
+                                text = "$safeCount Safe",
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = KospixDisplayFontFamily,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = tokens.onBentoInfo,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "$lowCount Low · $borderlineCount Warn",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = tokens.onBentoInfo.copy(alpha = 0.74f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (layout.allowMultiColumnBento) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max)
+                        .defaultMinSize(minHeight = 92.dp),
+                    horizontalArrangement = Arrangement.spacedBy(layout.itemGap)
+                ) {
+                    overallTile(Modifier.weight(1f).fillMaxHeight())
+                    marginTile(Modifier.weight(1f).fillMaxHeight())
+                    healthTile(Modifier.weight(1f).fillMaxHeight())
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(layout.itemGap)
+                ) {
+                    overallTile(Modifier.fillMaxWidth())
+                    marginTile(Modifier.fillMaxWidth())
+                    healthTile(Modifier.fillMaxWidth())
                 }
             }
         }
@@ -291,7 +368,10 @@ fun AttendanceScreen(
                         ) {
                             Text(
                                 text = String.format(Locale.US, "%.1f%%", metrics.percentage),
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontFamily = KospixDisplayFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
                                 color = tokens.textPrimary
                             )
                             StatusPill(
@@ -314,99 +394,53 @@ fun AttendanceScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     GradientBarChart(
                         subjects = subjects,
                         selectedIndex = selectedChartIdx,
                         onSelectIndex = { selectedChartIdx = it }
                     )
-                }
-            }
-        }
-
-        // Segmented Breakdown Bar Card
-        item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "Course Health",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = tokens.textSecondary
-                            )
-                            Text(
-                                text = "Tier Distribution",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = tokens.textPrimary
-                            )
-                        }
-                        Text(
-                            text = "${subjects.size} Subjects",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = tokens.accent
+                    if (subjects.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        SegmentedBreakdownBar(
+                            safeCount = safeCount,
+                            borderlineCount = borderlineCount,
+                            lowCount = lowCount
                         )
                     }
-                    Spacer(modifier = Modifier.height(14.dp))
-                    SegmentedBreakdownBar(
-                        safeCount = safeCount,
-                        borderlineCount = borderlineCount,
-                        lowCount = lowCount
-                    )
                 }
             }
         }
 
         if (subjects.isEmpty()) {
             item {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    hasAmbientGlow = true
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "SRM Student • Not Signed In",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = tokens.textPrimary
-                        )
-                        Text(
-                            text = "Connect your SRM Academia portal account to sync live subject attendance, faculty names, and margin hours.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = tokens.textSecondary
-                        )
-                        Button(
-                            onClick = {
-                                SlateHaptics.click(view)
-                                onOpenSync()
-                            },
-                            shape = RoundedCornerShape(50),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = tokens.accent,
-                                contentColor = tokens.onAccent
-                            )
-                        ) {
-                            Text(
-                                text = "Connect SRM Academia",
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                com.srm.academia.ui.components.SlateEmptyStateCard(
+                    icon = Icons.Rounded.Sync,
+                    title = "SRM Student • Not Signed In",
+                    subtitle = "Connect your SRM Academia account to sync live subject attendance and safe margins.",
+                    actionLabel = "Connect SRM Academia",
+                    onAction = {
+                        SlateHaptics.click(view)
+                        onOpenSync()
                     }
-                }
+                )
             }
         }
 
-        // Per-Subject Cards with P / A / T pills and Margin / Required counts
-        itemsIndexed(subjects, key = { _, s -> s.courseCode }) { index, subject ->
-            SubjectAttendanceCard(
-                subject = subject,
-                isHighlighted = index == selectedChartIdx,
-                onClick = { selectedChartIdx = index }
-            )
+        // Flat Grouped Subject Rows with inline margin, P/A/T stats, and expand details
+        if (subjects.isNotEmpty()) {
+            item {
+                com.srm.academia.ui.components.GroupedListContainer {
+                    subjects.forEachIndexed { index, subject ->
+                        SubjectAttendanceRow(
+                            subject = subject,
+                            isHighlighted = index == selectedChartIdx,
+                            showDivider = index < subjects.lastIndex,
+                            onClick = { selectedChartIdx = index }
+                        )
+                    }
+                }
+            }
         }
 
         item(key = "disclaimer_caption") {
@@ -420,9 +454,10 @@ fun AttendanceScreen(
 }
 
 @Composable
-private fun SubjectAttendanceCard(
+private fun SubjectAttendanceRow(
     subject: SubjectAttendance,
     isHighlighted: Boolean,
+    showDivider: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -441,27 +476,31 @@ private fun SubjectAttendanceCard(
         AttendanceTier.LOW -> PillTone.LOW
     }
     val actionLabel = if (metrics.tier == AttendanceTier.LOW) {
-        "Need ${metrics.requiredClasses} classes"
+        "Need ${metrics.requiredClasses}"
     } else {
-        "Can skip ${metrics.marginClasses} hrs"
+        "Margin +${metrics.marginClasses}h"
     }
     val fac = com.srm.academia.data.remote.SrmAcademiaScraper.cleanFacultyName(subject.resolvedFaculty)
 
-    GlassCard(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)),
-        cornerRadius = 18.dp,
-        contentPadding = PaddingValues(14.dp),
-        hasAmbientGlow = isHighlighted,
-        glowOffsetFactor = Offset(0.9f, 0.2f),
-        onClick = {
-            SlateHaptics.click(view)
-            expanded = !expanded
-            onClick()
-        }
+            .then(
+                if (isHighlighted) Modifier.background(tokens.accent.copy(alpha = if (tokens.isDark) 0.08f else 0.06f))
+                else Modifier
+            )
+            .clickable {
+                SlateHaptics.click(view)
+                expanded = !expanded
+                onClick()
+            }
+            .animateContentSize(spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow))
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -469,39 +508,39 @@ private fun SubjectAttendanceCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
-                        .background(tokens.inactivePillBg)
-                        .border(1.dp, tokens.accent.copy(alpha = 0.35f), CircleShape),
+                        .background(tokens.inactivePillBg),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "${metrics.percentage.toInt()}%",
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
+                            fontSize = 11.sp,
+                            fontFeatureSettings = "tnum"
                         ),
                         color = tokens.accent
                     )
                 }
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = subject.courseTitle,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = tokens.textPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(1.dp))
                     Text(
                         text = buildString {
                             append(subject.courseCode)
-                            if (fac.isNotBlank()) append(" • $fac")
-                            if (subject.slot.isNotBlank()) append(" • Slot ${subject.slot}")
-                            else if (fac.isBlank()) append(" • ${subject.category}")
+                            if (fac.isNotBlank()) append(" · $fac")
+                            if (subject.slot.isNotBlank()) append(" · ${subject.slot}")
+                            else if (fac.isBlank()) append(" · ${subject.category}")
                         },
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = tokens.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -511,7 +550,10 @@ private fun SubjectAttendanceCard(
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = String.format(Locale.US, "%.1f%%", metrics.percentage),
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = tokens.textPrimary
                     )
                     Icon(
@@ -519,16 +561,31 @@ private fun SubjectAttendanceCard(
                         contentDescription = if (expanded) "Collapse" else "Expand",
                         tint = tokens.textMuted,
                         modifier = Modifier
-                            .size(16.dp)
+                            .size(15.dp)
                             .rotate(chevronRot)
                     )
                 }
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    StatMiniPill("P", subject.presentHours.toString(), PillTone.SAFE)
+                    StatMiniPill("A", subject.absentHours.toString(), PillTone.LOW)
+                    StatMiniPill("T", subject.conductedHours.toString(), PillTone.NEUTRAL)
+                }
+                StatusPill(text = actionLabel, tone = statusTone)
+            }
+
             if (expanded) {
-                Spacer(modifier = Modifier.height(10.dp))
-                GlassHairlineDivider()
                 Spacer(modifier = Modifier.height(8.dp))
+                androidx.compose.material3.HorizontalDivider(color = tokens.groupedDivider)
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -536,16 +593,16 @@ private fun SubjectAttendanceCard(
                     Text(
                         text = buildString {
                             append(subject.category)
-                            if (subject.room.isNotBlank()) append(" • ${subject.room}")
-                            append(" • ${subject.credits} Cr")
+                            if (subject.room.isNotBlank()) append(" · ${subject.room}")
+                            append(" · ${subject.credits} Cr")
                         },
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = tokens.textSecondary
                     )
                     if (fac.isNotBlank()) {
                         Text(
                             text = fac,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = tokens.accent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -553,21 +610,13 @@ private fun SubjectAttendanceCard(
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatMiniPill("P", subject.presentHours.toString(), PillTone.SAFE)
-                    StatMiniPill("A", subject.absentHours.toString(), PillTone.LOW)
-                    StatMiniPill("T", subject.conductedHours.toString(), PillTone.NEUTRAL)
-                }
-                StatusPill(text = actionLabel, tone = statusTone)
-            }
+        }
+        if (showDivider) {
+            androidx.compose.material3.HorizontalDivider(
+                thickness = 1.dp,
+                color = tokens.groupedDivider,
+                modifier = Modifier.padding(horizontal = 14.dp)
+            )
         }
     }
 }

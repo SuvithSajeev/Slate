@@ -15,6 +15,7 @@
 -keepclasseswithmembers class com.srm.academia.data.model.** { kotlinx.serialization.KSerializer serializer(...); }
 
 -keep,includedescriptorclasses class com.srm.academia.data.local.**$$serializer { *; }
+-keep class com.srm.academia.data.local.PortalBackendMode { *; }
 -keep class com.srm.academia.data.local.PersistedCookieDto { *; }
 -keep class com.srm.academia.data.local.PersistedCookieDto$Companion { *; }
 -keep class com.srm.academia.data.local.Vault* { *; }
@@ -80,3 +81,9 @@
 -dontwarn com.google.errorprone.annotations.CheckReturnValue
 -dontwarn com.google.errorprone.annotations.Immutable
 -dontwarn com.google.errorprone.annotations.RestrictedApi
+
+# Keep Unbundled Play Services ML Kit OCR thin client & Tink crypto rules
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.internal.mlkit_vision_text_common.**
+-dontwarn javax.annotation.**

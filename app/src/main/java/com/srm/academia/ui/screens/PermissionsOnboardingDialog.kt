@@ -56,7 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -334,21 +334,12 @@ private fun PermissionSetupRow(
     onClick: () -> Unit
 ) {
     val tokens = LocalSrmTokens.current
-    val surfaceColor = if (tokens.isDark) {
-        OpaqueModalTokens.DarkFieldFill
-    } else {
-        OpaqueModalTokens.LightFieldFill
-    }
+    val surfaceColor = tokens.modalFieldFill
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(surfaceColor)
-            .border(
-                width = 1.dp,
-                color = if (isGranted) Color(0xFF22C55E).copy(alpha = 0.40f) else tokens.subtleBorder,
-                shape = RoundedCornerShape(18.dp)
-            )
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -17,15 +17,18 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
@@ -37,12 +40,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -50,6 +55,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -212,8 +218,50 @@ fun StaggeredEntrance(
 }
 
 /**
+ * Auto-scaling display title that shrinks fontSize cleanly from [maxFontSp] down to [minFontSp]
+ * so wide Kospix headings never truncate with `...` inside constrained top bars.
+ */
+@Composable
+fun SlateTopBarTitle(
+    title: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.headlineMedium,
+    color: Color = LocalSrmTokens.current.textPrimary,
+    maxFontSp: Float = 18f,
+    minFontSp: Float = 13f
+) {
+    var fontSizeSp by remember(title, maxFontSp) { mutableFloatStateOf(maxFontSp) }
+    var readyToDraw by remember(title, maxFontSp) { mutableStateOf(false) }
+
+    Text(
+        text = title,
+        style = style.copy(
+            fontFamily = FontFamily.Default,
+            fontWeight = FontWeight.Bold,
+            fontSize = fontSizeSp.sp,
+            lineHeight = (fontSizeSp + 4f).sp,
+            letterSpacing = (-0.2).sp
+        ),
+        color = color,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { result ->
+            if (result.didOverflowWidth && fontSizeSp > minFontSp) {
+                fontSizeSp = (fontSizeSp - 0.5f).coerceAtLeast(minFontSp)
+            } else {
+                readyToDraw = true
+            }
+        },
+        modifier = modifier.drawWithContent {
+            if (readyToDraw) drawContent()
+        }
+    )
+}
+
+/**
  * Razor-sharp header row enforcing single-line titles/subtitles (no orphan wrap) and strict
- * vertical centering between the 42.dp SlateBadgeAvatar, weight(1f) title block, and 42.dp right action(s).
+ * vertical centering between the 36.dp SlateBadgeAvatar, weight(1f) title block, and 36.dp right action(s).
  */
 @Composable
 fun SlateScreenHeader(
@@ -231,33 +279,35 @@ fun SlateScreenHeader(
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SlateBadgeAvatar(
-            themePreset = themePreset,
-            onClick = onAvatarClick,
-            size = 40.dp,
-            logoSize = 21.dp
-        )
-        Spacer(modifier = Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .then(
+                    if (onAvatarClick != null) {
+                        Modifier.clickable(onClick = onAvatarClick)
+                    } else {
+                        Modifier
+                    }
+                ),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            SlateBadgeAvatar(
+                themePreset = themePreset,
+                onClick = onAvatarClick,
+                size = 34.dp,
+                logoSize = 18.dp
+            )
+        }
+        Spacer(modifier = Modifier.width(4.dp))
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
-            val baseTitleStyle = MaterialTheme.typography.headlineMedium
-            val titleFontSize = when {
-                title.length > 16 -> 17.sp
-                title.length > 12 -> 19.sp
-                else -> 21.sp
-            }
-            Text(
-                text = title,
-                style = baseTitleStyle.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = titleFontSize,
-                    lineHeight = (titleFontSize.value + 4f).sp
-                ),
+            SlateTopBarTitle(
+                title = title,
                 color = tokens.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxFontSp = 17f,
+                minFontSp = 13f
             )
             Text(
                 text = subtitle,
@@ -268,10 +318,10 @@ fun SlateScreenHeader(
             )
         }
         if (trailingContent != null) {
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 content = trailingContent
             )
         }
@@ -280,7 +330,7 @@ fun SlateScreenHeader(
 
 /**
  * Standardized top-right action cluster: [Home] -> [primaryIcon (Sync or Plus)] -> [Settings] (rightmost),
- * sharing consistent 38.dp CircleGlassIconButton touch targets, 6.dp spacing, and haptics.
+ * sharing consistent 36.dp CircleGlassIconButton touch targets, 6.dp spacing, and haptics.
  */
 @Composable
 fun SlateTopBarActions(
@@ -288,19 +338,22 @@ fun SlateTopBarActions(
     primaryContentDescription: String,
     onPrimaryClick: () -> Unit,
     onOpenSettings: () -> Unit,
-    onNavigateHome: () -> Unit = {}
+    onNavigateHome: () -> Unit = {},
+    showHome: Boolean = true
 ) {
     val view = LocalView.current
-    CircleGlassIconButton(
-        icon = Icons.Rounded.Home,
-        contentDescription = "Home",
-        onClick = {
-            SlateHaptics.tick(view)
-            onNavigateHome()
-        },
-        size = 38.dp,
-        iconSize = 18.dp
-    )
+    if (showHome) {
+        CircleGlassIconButton(
+            icon = Icons.Rounded.Home,
+            contentDescription = "Home",
+            onClick = {
+                SlateHaptics.tick(view)
+                onNavigateHome()
+            },
+            size = 34.dp,
+            iconSize = 16.dp
+        )
+    }
     CircleGlassIconButton(
         icon = primaryIcon,
         contentDescription = primaryContentDescription,
@@ -308,8 +361,8 @@ fun SlateTopBarActions(
             SlateHaptics.tick(view)
             onPrimaryClick()
         },
-        size = 38.dp,
-        iconSize = 18.dp
+        size = 34.dp,
+        iconSize = 16.dp
     )
     CircleGlassIconButton(
         icon = Icons.Rounded.Settings,
@@ -318,8 +371,8 @@ fun SlateTopBarActions(
             SlateHaptics.tick(view)
             onOpenSettings()
         },
-        size = 38.dp,
-        iconSize = 18.dp
+        size = 34.dp,
+        iconSize = 16.dp
     )
 }
 

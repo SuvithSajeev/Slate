@@ -55,7 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.srm.academia.widgets.SlateWidgetUpdater
@@ -89,6 +89,7 @@ import com.srm.academia.ui.components.SlateTopBarActions
 import com.srm.academia.ui.components.StatusPill
 import com.srm.academia.ui.haptics.SlateHaptics
 import com.srm.academia.ui.components.bouncyPress
+import com.srm.academia.ui.theme.KospixDisplayFontFamily
 import com.srm.academia.ui.theme.LocalSrmTokens
 import com.srm.academia.ui.viewmodel.AcademiaUiState
 import com.srm.academia.ui.viewmodel.MoneyFormatters
@@ -211,10 +212,18 @@ fun PlannerScreen(
     val daysLeft = (snapshot.timeline.totalInstructionalDays - snapshot.timeline.completedInstructionalDays)
         .coerceAtLeast(0)
 
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    val dockClearance = com.srm.academia.ui.theme.LocalSlateDockClearance.current
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(
+            start = layout.screenHorizontalPadding,
+            end = layout.screenHorizontalPadding,
+            top = 8.dp,
+            bottom = dockClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(layout.sectionGap)
     ) {
         // Header row
         item {
@@ -237,12 +246,15 @@ fun PlannerScreen(
             }
         }
 
-        // Interactive Quick-Action Card (matching middle screen top card)
+        // Interactive Quick-Action Bento Card
         item {
-            GlassCard(
+            com.srm.academia.ui.components.BentoTile(
                 modifier = Modifier.fillMaxWidth(),
-                hasAmbientGlow = true,
-                glowOffsetFactor = Offset(0.5f, 0.05f)
+                containerColor = tokens.bentoInfoContainer,
+                contentColor = tokens.onBentoInfo,
+                borderColor = tokens.bentoInfoBorder,
+                cornerRadius = layout.cardRadius,
+                contentPadding = PaddingValues(layout.cardPadding)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -253,7 +265,7 @@ fun PlannerScreen(
                         Text(
                             text = "Hi $firstName,",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = tokens.textSecondary
+                            color = tokens.onBentoInfo.copy(alpha = 0.72f)
                         )
                         if (skipDays > 0) {
                             Surface(
@@ -274,14 +286,17 @@ fun PlannerScreen(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = "Plan your attendance?",
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                        color = tokens.textPrimary
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontFamily = KospixDisplayFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = tokens.onBentoInfo
                     )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     // Horizontal scrollable quick-action chips
                     Row(
@@ -332,16 +347,16 @@ fun PlannerScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     // Pill bar with interactive day-skipping slider + circular accent action button
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(28.dp))
-                            .background(Color.White.copy(alpha = 0.05f))
-                            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(28.dp))
-                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(tokens.onBentoInfo.copy(alpha = 0.06f))
+                            .border(1.dp, tokens.bentoInfoBorder, RoundedCornerShape(24.dp))
+                            .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -402,7 +417,7 @@ fun PlannerScreen(
                         Text(
                             text = if (skipDays == 0) "Current baseline" else "+$skipDays skipped hrs/course",
                             style = MaterialTheme.typography.labelMedium,
-                            color = tokens.textMuted
+                            color = tokens.onBentoInfo.copy(alpha = 0.68f)
                         )
                     }
                 }
@@ -436,7 +451,11 @@ fun PlannerScreen(
                             )
                             Text(
                                 text = "Day Order Matrix",
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontFamily = KospixDisplayFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.3.sp
+                                ),
                                 color = tokens.textPrimary
                             )
                         }
@@ -465,9 +484,11 @@ fun PlannerScreen(
                         ) {
                             Text(
                                 text = "+$daysLeft",
-                                style = MaterialTheme.typography.headlineLarge.copy(
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontFamily = KospixDisplayFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 30.sp
+                                    fontSize = 26.sp,
+                                    fontFeatureSettings = "tnum"
                                 ),
                                 color = tokens.textPrimary
                             )
@@ -529,11 +550,10 @@ fun PlannerScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(layout.bentoSmallRadius))
                                 .background(tokens.listPillSurface)
-                                .border(1.dp, tokens.subtleBorder, RoundedCornerShape(18.dp))
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -712,9 +732,8 @@ fun PlannerScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(tokens.listPillSurface)
-                                        .border(0.5.dp, tokens.subtleBorder, RoundedCornerShape(14.dp))
                                         .padding(horizontal = 12.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -757,9 +776,8 @@ fun PlannerScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(tokens.listPillSurface)
-                                        .border(0.5.dp, tokens.subtleBorder, RoundedCornerShape(14.dp))
                                         .padding(horizontal = 12.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -895,9 +913,8 @@ fun PlannerScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(tokens.listPillSurface)
-                                        .border(0.5.dp, tokens.subtleBorder, RoundedCornerShape(14.dp))
                                         .padding(horizontal = 12.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {

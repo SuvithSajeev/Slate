@@ -470,6 +470,25 @@ class TasksRepository private constructor(context: Context) {
         )
     }
 
+    @Synchronized
+    fun resetAllData() {
+        prefs.edit().clear().commit()
+        val defaultList = TaskList(id = DEFAULT_LIST_ID, name = "My Tasks", sortOption = TaskSortOption.MY_ORDER)
+        val freshLists = listOf(defaultList)
+        _listsFlow.value = freshLists
+        _tasksFlow.value = emptyList()
+        _selectedListIdFlow.value = DEFAULT_LIST_ID
+        saveLists(freshLists)
+        saveTasks(emptyList())
+        persistAtomicSnapshot(
+            listsOverride = freshLists,
+            tasksOverride = emptyList(),
+            selectedOverride = DEFAULT_LIST_ID
+        )
+        SlateVaultStorage.scheduleMirrorFullVault(appContext)
+        SlateWidgetUpdater.updateAll(appContext)
+    }
+
     companion object {
         const val DEFAULT_LIST_ID = "default_my_tasks"
         private const val PREFS_NAME = "srm_slate_tasks_prefs"

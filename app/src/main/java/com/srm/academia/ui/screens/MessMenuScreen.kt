@@ -122,10 +122,18 @@ fun MessMenuScreen(
             ?: SrmMessMenuProvider.defaultWeeklyMenu().first { it.dayOfWeek == selectedDay }
     }
 
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    val dockClearance = com.srm.academia.ui.theme.LocalSlateDockClearance.current
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(
+            start = layout.screenHorizontalPadding,
+            end = layout.screenHorizontalPadding,
+            top = 8.dp,
+            bottom = dockClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(layout.sectionGap)
     ) {
         // Screen Header
         item {
@@ -155,16 +163,14 @@ fun MessMenuScreen(
             val heroDayLabel = SrmMessMenuProvider.dayName(activeWindow.menuDayOfWeek) +
                 if (activeWindow.isTomorrow) " (Tomorrow)" else " (Today)"
 
-            HeroGradientCard(
+            com.srm.academia.ui.components.BentoTile(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(18.dp)
+                containerColor = tokens.bentoWarmContainer,
+                contentColor = tokens.onBentoWarm,
+                borderColor = tokens.bentoWarmBorder,
+                cornerRadius = layout.cardRadius,
+                contentPadding = PaddingValues(layout.cardPadding)
             ) {
-                val heroInkBrush = remember(tokens.heroInkGradientStart, tokens.heroInkGradientEnd) {
-                    Brush.linearGradient(
-                        colors = listOf(tokens.heroInkGradientStart, tokens.heroInkGradientEnd)
-                    )
-                }
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -174,10 +180,10 @@ fun MessMenuScreen(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(tokens.heroChipBg)
+                                .background(tokens.onBentoWarm.copy(alpha = 0.08f))
                                 .border(
                                     1.dp,
-                                    tokens.heroChipBorder,
+                                    tokens.bentoWarmBorder,
                                     RoundedCornerShape(50)
                                 )
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -189,10 +195,10 @@ fun MessMenuScreen(
                                     .clip(CircleShape)
                                     .background(
                                         if (activeWindow.isLiveNow) {
-                                            if (tokens.heroIsDarkFill) SemanticColors.SafeGreenText
+                                            if (tokens.isDark) SemanticColors.SafeGreenText
                                             else SemanticColors.SafeGreenTextLight
                                         } else {
-                                            tokens.heroChipText
+                                            tokens.accent
                                         }
                                     )
                             )
@@ -203,7 +209,7 @@ fun MessMenuScreen(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp
                                 ),
-                                color = tokens.heroChipText,
+                                color = tokens.onBentoWarm,
                                 maxLines = 1
                             )
                         }
@@ -211,8 +217,8 @@ fun MessMenuScreen(
                         Surface(
                             onClick = { onOpenMessEditor(activeWindow.menuDayOfWeek, activeWindow.mealType) },
                             shape = RoundedCornerShape(50),
-                            color = tokens.heroChipBg,
-                            border = BorderStroke(1.dp, tokens.heroChipBorder)
+                            color = tokens.onBentoWarm.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, tokens.bentoWarmBorder)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -222,7 +228,7 @@ fun MessMenuScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
                                     contentDescription = "Edit Active Meal",
-                                    tint = tokens.heroChipText,
+                                    tint = tokens.onBentoWarm,
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
@@ -231,13 +237,13 @@ fun MessMenuScreen(
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 11.sp
                                     ),
-                                    color = tokens.heroChipText
+                                    color = tokens.onBentoWarm
                                 )
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
                         text = if (activeWindow.isLiveNow) {
@@ -245,41 +251,39 @@ fun MessMenuScreen(
                         } else {
                             "Next Meal • ${activeWindow.mealType.label}"
                         },
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            brush = heroInkBrush
-                        )
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = tokens.onBentoWarm
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "$heroDayLabel • ${activeWindow.mealType.timeWindowLabel}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha)
+                        color = tokens.onBentoWarm.copy(alpha = 0.72f)
                     )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         heroItems.forEach { dish ->
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(tokens.heroChipBg)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(tokens.onBentoWarm.copy(alpha = 0.08f))
                                     .border(
                                         1.dp,
-                                        tokens.heroChipBorder,
-                                        RoundedCornerShape(12.dp)
+                                        tokens.bentoWarmBorder,
+                                        RoundedCornerShape(10.dp)
                                     )
-                                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(
                                     text = dish,
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = tokens.heroChipText
+                                    color = tokens.onBentoWarm
                                 )
                             }
                         }
@@ -377,83 +381,69 @@ fun MessMenuScreen(
             }
         }
 
-        // Breakfast, Lunch, Snacks, Dinner Bento Cards
-        items(MessMealType.entries, key = { it.name }) { mealType ->
-            val dishes = selectedDayMenu.itemsFor(mealType)
-            val isHighlighted = selectedDay == activeWindow.menuDayOfWeek && mealType == activeWindow.mealType
-            val statusBadge = if (isHighlighted) {
-                if (activeWindow.isLiveNow) "Live Now" to PillTone.SAFE else "Up Next" to PillTone.ACCENT
-            } else {
-                null
+        // Grouped Flat List for Breakfast, Lunch, Snacks & Dinner (no bloated card-per-meal stack)
+        item {
+            com.srm.academia.ui.components.GroupedListContainer {
+                MessMealType.entries.forEachIndexed { idx, mealType ->
+                    val dishes = selectedDayMenu.itemsFor(mealType)
+                    val isHighlighted = selectedDay == activeWindow.menuDayOfWeek && mealType == activeWindow.mealType
+                    val statusBadge = if (isHighlighted) {
+                        if (activeWindow.isLiveNow) "Live Now" to PillTone.SAFE else "Up Next" to PillTone.ACCENT
+                    } else {
+                        null
+                    }
+                    MealGroupedRow(
+                        mealType = mealType,
+                        dishes = dishes,
+                        highlighted = isHighlighted,
+                        badge = statusBadge,
+                        showDivider = idx < MessMealType.entries.lastIndex,
+                        onEditClick = { onOpenMessEditor(selectedDay, mealType) }
+                    )
+                }
             }
-
-            MealBentoCard(
-                mealType = mealType,
-                dishes = dishes,
-                highlighted = isHighlighted,
-                badge = statusBadge,
-                onEditClick = { onOpenMessEditor(selectedDay, mealType) }
-            )
         }
 
-        // Manage & Sync Footer Card
+        // Compact Manage & Sync Actions Row
         item {
-            GlassCard(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Custom Menu & Offline Sync",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = tokens.textPrimary
+                OutlinedButton(
+                    onClick = onResetMessMenu,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, tokens.cardBorder),
+                    contentPadding = PaddingValues(vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = null,
+                        tint = tokens.textPrimary,
+                        modifier = Modifier.size(16.dp)
                     )
-                    Text(
-                        text = "Tap any meal's Edit icon to customize dishes offline. Changes persist across restarts and sync with your Custom JSON API Base URL if configured in Settings.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.textSecondary
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Reset KTR Default", color = tokens.textPrimary, fontSize = 12.sp, maxLines = 1)
+                }
+                if (uiState.customApiBaseUrl.isNotBlank()) {
+                    Button(
+                        onClick = onFetchCustomMess,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.accent,
+                            contentColor = tokens.onAccent
+                        ),
+                        contentPadding = PaddingValues(vertical = 10.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = onResetMessMenu,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, tokens.cardBorder),
-                            contentPadding = PaddingValues(vertical = 10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.RestartAlt,
-                                contentDescription = null,
-                                tint = tokens.textPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Reset KTR Default", color = tokens.textPrimary, fontSize = 12.sp)
-                        }
-                        if (uiState.customApiBaseUrl.isNotBlank()) {
-                            Button(
-                                onClick = onFetchCustomMess,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = tokens.accent,
-                                    contentColor = tokens.onAccent
-                                ),
-                                contentPadding = PaddingValues(vertical = 10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Sync,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Sync /mess", fontSize = 12.sp)
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Sync,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sync /mess", fontSize = 12.sp, maxLines = 1)
                     }
                 }
             }
@@ -471,23 +461,22 @@ fun MessMenuScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MealBentoCard(
+private fun MealGroupedRow(
     mealType: MessMealType,
     dishes: List<String>,
     highlighted: Boolean,
     badge: Pair<String, PillTone>?,
+    showDivider: Boolean,
     onEditClick: () -> Unit
 ) {
     val tokens = LocalSrmTokens.current
 
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 22.dp,
-        contentPadding = PaddingValues(16.dp),
-        hasAmbientGlow = highlighted,
-        glowOffsetFactor = Offset(0.85f, 0.15f)
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -500,21 +489,16 @@ private fun MealBentoCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
-                            .background(tokens.inactivePillBg)
-                            .border(
-                                1.dp,
-                                if (highlighted) tokens.accent else tokens.subtleBorder,
-                                CircleShape
-                            ),
+                            .background(if (highlighted) tokens.accent.copy(alpha = 0.16f) else tokens.inactivePillBg),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = mealType.icon(),
                             contentDescription = null,
-                            tint = if (highlighted) tokens.activePillBg else tokens.textSecondary,
-                            modifier = Modifier.size(18.dp)
+                            tint = if (highlighted) tokens.accent else tokens.textSecondary,
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                     Column {
@@ -524,7 +508,7 @@ private fun MealBentoCard(
                         ) {
                             Text(
                                 text = mealType.label,
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = tokens.textPrimary
                             )
                             if (badge != null) {
@@ -537,7 +521,7 @@ private fun MealBentoCard(
                         }
                         Text(
                             text = mealType.timeWindowLabel,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelSmall,
                             color = tokens.textSecondary
                         )
                     }
@@ -546,34 +530,40 @@ private fun MealBentoCard(
                     icon = Icons.Rounded.Edit,
                     contentDescription = "Edit ${mealType.label}",
                     onClick = onEditClick,
-                    size = 34.dp,
-                    iconSize = 16.dp
+                    size = 32.dp,
+                    iconSize = 15.dp
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 dishes.forEach { dish ->
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(tokens.listPillSurface)
-                            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 11.dp, vertical = 7.dp)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
                             text = dish,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                             color = tokens.textPrimary
                         )
                     }
                 }
             }
+        }
+        if (showDivider) {
+            androidx.compose.material3.HorizontalDivider(
+                thickness = 1.dp,
+                color = tokens.groupedDivider,
+                modifier = Modifier.padding(horizontal = 14.dp)
+            )
         }
     }
 }
@@ -594,7 +584,7 @@ fun EditMessMenuDialog(
     var draft by remember(dayOfWeek, mealType, currentItems) {
         mutableStateOf(currentItems.joinToString(", "))
     }
-    val fieldBg = if (tokens.isDark) OpaqueModalTokens.DarkFieldFill else OpaqueModalTokens.LightFieldFill
+    val fieldBg = tokens.modalFieldFill
 
     Dialog(
         onDismissRequest = onDismiss,

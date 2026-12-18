@@ -142,9 +142,18 @@ class PersistentPortalCookieJar(context: Context) : CookieJar {
         }
     }
 
+    private fun isTrustedCookieHost(host: String): Boolean {
+        val h = host.lowercase().trimEnd('.')
+        return h.endsWith("srmist.edu.in") ||
+            h == "zoho.com" ||
+            h.endsWith(".zoho.com") ||
+            h == "zoho.in" ||
+            h.endsWith(".zoho.in")
+    }
+
     @Synchronized
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-        if (!url.host.endsWith("srmist.edu.in", ignoreCase = true)) return
+        if (!isTrustedCookieHost(url.host)) return
         val now = System.currentTimeMillis()
         for (cookie in cookies) {
             removeMatchingCookiesLocked(cookie.domain, cookie.name)
@@ -158,7 +167,7 @@ class PersistentPortalCookieJar(context: Context) : CookieJar {
 
     @Synchronized
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
-        if (!url.host.endsWith("srmist.edu.in", ignoreCase = true)) return emptyList()
+        if (!isTrustedCookieHost(url.host)) return emptyList()
         val now = System.currentTimeMillis()
         val result = mutableListOf<Cookie>()
         var expiredRemoved = false
@@ -223,16 +232,26 @@ class PersistentPortalCookieJar(context: Context) : CookieJar {
     fun getLastPortalTouchMs(): Long = prefs.getLong(KEY_LAST_PORTAL_TOUCH_MS, 0L)
 
     @Synchronized
+    fun saveWebViewUserAgent(userAgent: String) {
+        val clean = userAgent.trim()
+        if (clean.isBlank()) return
+        prefs.edit().putString(KEY_WEBVIEW_UA, clean).commit()
+    }
+
+    fun getWebViewUserAgent(): String? =
+        prefs.getString(KEY_WEBVIEW_UA, null)?.takeIf { it.isNotBlank() }
+
+    @Synchronized
     fun hasSavedSession(): Boolean {
         val now = System.currentTimeMillis()
-        return cookieStore.values.any { it.expiresAt >= now && it.domain.endsWith("srmist.edu.in", ignoreCase = true) }
+        return cookieStore.values.any { it.expiresAt >= now && isTrustedCookieHost(it.domain) }
     }
 
     @Synchronized
     fun toCookieHeader(): String {
         val now = System.currentTimeMillis()
         return cookieStore.values
-            .filter { it.expiresAt >= now && it.domain.endsWith("srmist.edu.in", ignoreCase = true) }
+            .filter { it.expiresAt >= now && isTrustedCookieHost(it.domain) }
             .distinctBy { it.name.lowercase() }
             .joinToString("; ") { "${it.name}=${it.value}" }
     }
@@ -243,6 +262,7 @@ class PersistentPortalCookieJar(context: Context) : CookieJar {
         prefs.edit()
             .remove(KEY_COOKIE_LIST)
             .remove(KEY_LAST_PORTAL_TOUCH_MS)
+            .remove(KEY_WEBVIEW_UA)
             .commit()
     }
 
@@ -250,6 +270,7 @@ class PersistentPortalCookieJar(context: Context) : CookieJar {
         private const val PREFS_COOKIES = "srm_portal_cookies"
         private const val KEY_COOKIE_LIST = "persisted_cookies_json"
         private const val KEY_LAST_PORTAL_TOUCH_MS = "last_portal_touch_ms"
+        private const val KEY_WEBVIEW_UA = "webview_user_agent"
 
         @Volatile
         private var INSTANCE: PersistentPortalCookieJar? = null
@@ -259,6 +280,55 @@ class PersistentPortalCookieJar(context: Context) : CookieJar {
                 INSTANCE ?: PersistentPortalCookieJar(context.applicationContext).also { INSTANCE = it }
             }
         }
+    }
+}
+
+/**
+ * Wraps [PersistentPortalCookieJar] for silent background/cold-start OkHttp clients so
+ * login/SSO redirects (`youLogin.jsp`, `LoginServlet`, `/slogin`, `accounts.zoho.*`) and
+ * unauthorized 401/403 responses never overwrite persisted authenticated cookies on disk,
+ * while valid 200 OK session/WAF cookie refreshes (such as `TS01840e13`) still persist.
+ */
+internal class GuardedSilentCookieJar(
+    private val delegate: CookieJar
+) : CookieJar {
+
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (shouldSkipResponseCookies(url.toString())) return
+        delegate.saveFromResponse(url, cookies)
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> =
+        delegate.loadForRequest(url)
+
+    companion object {
+        fun shouldSkipResponseCookies(rawUrl: String, statusCode: Int = 200): Boolean {
+            if (statusCode == 401 || statusCode == 403) return true
+            val low = rawUrl.lowercase()
+            return low.contains("youlogin.jsp") ||
+                low.contains("loginservlet") ||
+                low.contains("/slogin") ||
+                low.contains("accounts.zoho.") ||
+                low.contains("accounts.google.")
+        }
+    }
+}
+
+internal object PortalNetworkClassifier {
+    fun detectNetworkType(context: Context?): String {
+        if (context == null) return "Other"
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                ?: return@runCatching "Other"
+            val active = cm.activeNetwork ?: return@runCatching "Offline"
+            val caps = cm.getNetworkCapabilities(active) ?: return@runCatching "Offline"
+            when {
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) -> "Other"
+                else -> "Offline"
+            }
+        }.getOrDefault("Other")
     }
 }
 

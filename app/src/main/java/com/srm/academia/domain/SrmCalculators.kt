@@ -12,6 +12,8 @@ import com.srm.academia.data.model.SubjectAttendance
 import com.srm.academia.data.model.SubjectMarks
 import com.srm.academia.data.model.TimetableSlot
 import com.srm.academia.ui.components.DayOrderScheduleMode
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
@@ -44,7 +46,78 @@ data class CourseMarkSimulation(
     val endSem: Double
 )
 
+enum class SrmRegulation(
+    val label: String,
+    val badgeLabel: String
+) {
+    REG_2026("2026 Regulation", "2026 Reg \u00B7 50:50"),
+    REG_2021("2021 Regulation", "2021 Reg \u00B7 60:40")
+}
+
+enum class InternalProjectionMode {
+    CURRENT_PACE,
+    OPTIMISTIC,
+    USER_OVERRIDE
+}
+
+enum class TargetStatus {
+    NOT_APPLICABLE,
+    IMPOSSIBLE,
+    GUARANTEED_AT_PASS_FLOOR,
+    ACHIEVABLE
+}
+
+data class CourseGradingConfig(
+    val credits: BigDecimal,
+    val internalWeight: BigDecimal = BigDecimal("50.0"),
+    val externalWeight: BigDecimal = BigDecimal("50.0"),
+    val rawEndSemMax: BigDecimal = BigDecimal("100.0"),
+    val includeInGpa: Boolean = true,
+    val normShift: BigDecimal = BigDecimal.ZERO,
+    val useCeilingOnFinalTotal: Boolean = false
+)
+
+data class EndSemTargetResult(
+    val targetGrade: SrmGrade,
+    val effectiveCutoff: BigDecimal,
+    val status: TargetStatus,
+    val requiredScaledExternal: BigDecimal,
+    val requiredRawEndSem: BigDecimal,
+    val requiredIntEndSem: Int,
+    val requiredPercentage: BigDecimal,
+    val maxPossibleTotal: BigDecimal,
+    val shortfallRaw: BigDecimal
+)
+
+data class CourseEvaluationResult(
+    val effectiveInternal: BigDecimal,
+    val scaledExternal: BigDecimal,
+    val finalTotal: BigDecimal,
+    val passedExternalFloor: Boolean,
+    val passedAggregateFloor: Boolean,
+    val grade: SrmGrade,
+    val creditPoints: BigDecimal,
+    val gpaCredits: BigDecimal
+)
+
+data class SemesterGpaRollup(
+    val totalCreditPoints: BigDecimal,
+    val totalGpaCredits: BigDecimal,
+    val sgpa: BigDecimal
+)
+
 object SrmCalculators {
+
+    private val BD_ZERO = BigDecimal.ZERO
+    private val BD_100 = BigDecimal("100.0")
+    private val BD_PASS_FLOOR_RATIO = BigDecimal("0.45")
+    private val BD_AGGREGATE_PASS = BigDecimal("50.0")
+    private const val INTERMEDIATE_SCALE = 6
+
+    private fun bd(value: Double): BigDecimal = BigDecimal.valueOf(value)
+    private fun bdMax(a: BigDecimal, b: BigDecimal): BigDecimal = if (a >= b) a else b
+    private fun bdMin(a: BigDecimal, b: BigDecimal): BigDecimal = if (a <= b) a else b
+    private fun bdClamp(v: BigDecimal, lo: BigDecimal, hi: BigDecimal): BigDecimal = bdMin(bdMax(v, lo), hi)
 
     fun attendancePercentage(present: Int, total: Int): Double {
         if (total <= 0) return 0.0
@@ -98,84 +171,576 @@ object SrmCalculators {
 
     fun marksPercentage(scored: Double, maxMarks: Double): Double {
         if (maxMarks <= 0.0) return 0.0
-        return ((scored / maxMarks) * 100.0).coerceIn(0.0, 100.0)
+        return bd(scored)
+            .multiply(BD_100)
+            .divide(bd(maxMarks), 4, RoundingMode.HALF_UP)
+            .toDouble()
+            .coerceIn(0.0, 100.0)
     }
 
-    /**
-     * SRM Grade point mapping:
-     * O = 10 (>= 91%), A+ = 9 (>= 81%), A = 8 (>= 71%),
-     * B+ = 7 (>= 61%), B = 6 (>= 56%), C = 5 (>= 50%), F = 0 (< 50%)
-     */
-    fun percentageToGrade(percentage: Double): SrmGrade {
+    // --- R2026 Per-Component Portal Scaling Helpers (HALF_UP) ---
+
+    /** 20-mark Theory CA: roundHalfUp((r_i / 50) * 15, 1) + a_i */
+    fun scaleTheoryCa20(rawOutOf50: BigDecimal, activityMark: BigDecimal): BigDecimal {
+        val examPart = rawOutOf50
+            .multiply(BigDecimal("15"))
+            .divide(BigDecimal("50"), 1, RoundingMode.HALF_UP)
+        return examPart.add(activityMark).setScale(2, RoundingMode.HALF_UP)
+    }
+
+    /** 15-mark Joint CA: roundHalfUp((r_i / 40) * 10, 1) + a_i */
+    fun scaleJointCa15(rawOutOf40: BigDecimal, activityMark: BigDecimal): BigDecimal {
+        val examPart = rawOutOf40
+            .multiply(BigDecimal("10"))
+            .divide(BigDecimal("40"), 1, RoundingMode.HALF_UP)
+        return examPart.add(activityMark).setScale(2, RoundingMode.HALF_UP)
+    }
+
+    /** Lab record / continuous practical: roundHalfUp((raw / max) * weight, 2) */
+    fun scaleLabComponent(rawScore: BigDecimal, rawMax: BigDecimal, weight: BigDecimal): BigDecimal {
+        if (rawMax.compareTo(BD_ZERO) <= 0) return BD_ZERO.setScale(2, RoundingMode.HALF_UP)
+        return rawScore.multiply(weight).divide(rawMax, 2, RoundingMode.HALF_UP)
+    }
+
+    // --- R2026 Grading Scale & Core BigDecimal Engine ---
+
+    fun gradeCutoff(letter: String): BigDecimal = when (letter.uppercase(Locale.US)) {
+        "O" -> BigDecimal("91.0")
+        "A+" -> BigDecimal("81.0")
+        "A" -> BigDecimal("71.0")
+        "B+" -> BigDecimal("61.0")
+        "B" -> BigDecimal("56.0")
+        "C" -> BigDecimal("50.0")
+        else -> BigDecimal.ZERO
+    }
+
+    fun lookupGrade(
+        finalTotal: BigDecimal,
+        normShift: BigDecimal = BigDecimal.ZERO,
+        useCeilingOnFinalTotal: Boolean = false
+    ): SrmGrade {
+        val effectiveScore = if (useCeilingOnFinalTotal) {
+            finalTotal.setScale(0, RoundingMode.CEILING)
+        } else {
+            finalTotal
+        }
         return when {
-            percentage >= 91.0 -> SrmGrade("O", 10)
-            percentage >= 81.0 -> SrmGrade("A+", 9)
-            percentage >= 71.0 -> SrmGrade("A", 8)
-            percentage >= 61.0 -> SrmGrade("B+", 7)
-            percentage >= 56.0 -> SrmGrade("B", 6)
-            percentage >= 50.0 -> SrmGrade("C", 5)
+            effectiveScore >= BigDecimal("91.0").add(normShift) -> SrmGrade("O", 10)
+            effectiveScore >= BigDecimal("81.0").add(normShift) -> SrmGrade("A+", 9)
+            effectiveScore >= BigDecimal("71.0").add(normShift) -> SrmGrade("A", 8)
+            effectiveScore >= BigDecimal("61.0").add(normShift) -> SrmGrade("B+", 7)
+            effectiveScore >= BigDecimal("56.0").add(normShift) -> SrmGrade("B", 6)
+            effectiveScore >= BigDecimal("50.0").add(normShift) -> SrmGrade("C", 5)
             else -> SrmGrade("F", 0)
         }
     }
 
     /**
-     * Credit-weighted SGPA = sum(Credits_i * GradePoint_i) / sum(Credits_i).
-     * For courses with an End-Sem exam (totalMax < 99.5), Final % = Actual Internal + Simulated End-Sem (0..40) out of 100.
-     * For 100%-internal courses (totalMax >= 99.5), Final % = Actual Scored / Max * 100.
+     * Strict lower-bound grade mapping (default R2026: 90.50 -> A+, 91.0 -> O).
      */
-    fun isHundredPercentInternal(subject: SubjectMarks): Boolean = subject.totalMax >= 99.5
+    fun percentageToGrade(
+        percentage: Double,
+        normShift: Double = 0.0,
+        useCeilingOnFinalTotal: Boolean = false
+    ): SrmGrade = lookupGrade(
+        finalTotal = bd(percentage),
+        normShift = bd(normShift),
+        useCeilingOnFinalTotal = useCeilingOnFinalTotal
+    )
 
-    fun remainingInternalMax(subject: SubjectMarks): Double =
-        if (isHundredPercentInternal(subject)) 0.0 else (60.0 - subject.totalMax).coerceAtLeast(0.0)
+    fun resolveEffectiveInternal(
+        publishedScored: BigDecimal,
+        publishedMax: BigDecimal,
+        internalWeight: BigDecimal,
+        projectionMode: InternalProjectionMode = InternalProjectionMode.CURRENT_PACE,
+        userRemainingEstimate: BigDecimal = BigDecimal.ZERO
+    ): BigDecimal {
+        if (internalWeight.compareTo(BD_ZERO) <= 0) return BD_ZERO.setScale(2, RoundingMode.HALF_UP)
+        if (publishedMax.compareTo(internalWeight) >= 0) {
+            return if (publishedMax.compareTo(internalWeight) == 0) {
+                bdClamp(publishedScored, BD_ZERO, internalWeight)
+            } else {
+                publishedScored
+                    .multiply(internalWeight)
+                    .divide(publishedMax, INTERMEDIATE_SCALE, RoundingMode.HALF_UP)
+                    .let { bdClamp(it, BD_ZERO, internalWeight) }
+            }
+        }
+        val remainingWeight = internalWeight.subtract(publishedMax)
+        val projected = when (projectionMode) {
+            InternalProjectionMode.CURRENT_PACE -> {
+                if (publishedMax.compareTo(BD_ZERO) > 0) {
+                    publishedScored
+                        .multiply(internalWeight)
+                        .divide(publishedMax, INTERMEDIATE_SCALE, RoundingMode.HALF_UP)
+                } else {
+                    BD_ZERO
+                }
+            }
+            InternalProjectionMode.OPTIMISTIC -> publishedScored.add(remainingWeight)
+            InternalProjectionMode.USER_OVERRIDE -> {
+                val clampedRem = bdClamp(userRemainingEstimate, BD_ZERO, remainingWeight)
+                publishedScored.add(clampedRem)
+            }
+        }
+        return bdClamp(projected, BD_ZERO, internalWeight)
+    }
 
-    fun isInProgressInternal(subject: SubjectMarks): Boolean =
-        !isHundredPercentInternal(subject) && subject.totalMax < 59.5
+    /**
+     * Dual-condition minimum passing raw End-Sem score:
+     * max(0.45 * E_max, ((50.0 - I_total) / W_ext) * E_max)
+     */
+    fun minimumPassingEndSemRaw(
+        effectiveInternal: BigDecimal,
+        config: CourseGradingConfig
+    ): BigDecimal {
+        if (config.externalWeight.compareTo(BD_ZERO) <= 0 || config.rawEndSemMax.compareTo(BD_ZERO) <= 0) {
+            return BD_ZERO.setScale(2, RoundingMode.HALF_UP)
+        }
+        val floorRaw = config.rawEndSemMax.multiply(BD_PASS_FLOOR_RATIO)
+        val aggregateNeedRaw = BD_AGGREGATE_PASS
+            .subtract(effectiveInternal)
+            .multiply(config.rawEndSemMax)
+            .divide(config.externalWeight, INTERMEDIATE_SCALE, RoundingMode.HALF_UP)
+        return bdMax(floorRaw, aggregateNeedRaw).setScale(2, RoundingMode.HALF_UP)
+    }
 
-    fun defaultCourseSimulation(subject: SubjectMarks): CourseMarkSimulation {
-        val ratio = (subject.totalScored / subject.totalMax.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
-        val remMax = remainingInternalMax(subject)
-        val endSemMax = if (isHundredPercentInternal(subject)) 0.0 else 40.0
-        return CourseMarkSimulation(
-            remainingInternal = remMax * ratio,
-            endSem = endSemMax * ratio
+    /**
+     * Computes required scaled/raw End-Sem score and TargetStatus for a target grade G.
+     */
+    fun computeEndSemTarget(
+        effectiveInternal: BigDecimal,
+        targetGrade: SrmGrade,
+        config: CourseGradingConfig
+    ): EndSemTargetResult {
+        val effCutoff = gradeCutoff(targetGrade.letter).add(config.normShift)
+        val maxPossible = effectiveInternal.add(config.externalWeight).setScale(2, RoundingMode.HALF_UP)
+
+        if (config.externalWeight.compareTo(BD_ZERO) <= 0 || config.rawEndSemMax.compareTo(BD_ZERO) <= 0) {
+            return EndSemTargetResult(
+                targetGrade = targetGrade,
+                effectiveCutoff = effCutoff,
+                status = TargetStatus.NOT_APPLICABLE,
+                requiredScaledExternal = BD_ZERO.setScale(2, RoundingMode.HALF_UP),
+                requiredRawEndSem = BD_ZERO.setScale(2, RoundingMode.HALF_UP),
+                requiredIntEndSem = 0,
+                requiredPercentage = BD_ZERO.setScale(2, RoundingMode.HALF_UP),
+                maxPossibleTotal = effectiveInternal.setScale(2, RoundingMode.HALF_UP),
+                shortfallRaw = BD_ZERO.setScale(2, RoundingMode.HALF_UP)
+            )
+        }
+
+        val passFloorScaled = config.externalWeight.multiply(BD_PASS_FLOOR_RATIO)
+        val passFloorRaw = config.rawEndSemMax.multiply(BD_PASS_FLOOR_RATIO)
+        val rawGapScaled = effCutoff.subtract(effectiveInternal)
+        val reqScaledExact = bdMax(passFloorScaled, rawGapScaled)
+        val reqRawFromCutoff = rawGapScaled
+            .multiply(config.rawEndSemMax)
+            .divide(config.externalWeight, INTERMEDIATE_SCALE, RoundingMode.HALF_UP)
+        val reqRawExact = bdMax(passFloorRaw, reqRawFromCutoff)
+
+        val status = when {
+            reqRawExact.compareTo(config.rawEndSemMax) > 0 -> TargetStatus.IMPOSSIBLE
+            reqRawExact.compareTo(passFloorRaw) == 0 -> TargetStatus.GUARANTEED_AT_PASS_FLOOR
+            else -> TargetStatus.ACHIEVABLE
+        }
+
+        val shortfall = if (status == TargetStatus.IMPOSSIBLE) {
+            reqRawExact.subtract(config.rawEndSemMax).setScale(2, RoundingMode.HALF_UP)
+        } else {
+            BD_ZERO.setScale(2, RoundingMode.HALF_UP)
+        }
+
+        val reqPct = reqRawExact
+            .multiply(BD_100)
+            .divide(config.rawEndSemMax, 2, RoundingMode.HALF_UP)
+
+        val reqInt = reqRawExact.stripTrailingZeros().setScale(0, RoundingMode.CEILING).toInt()
+
+        return EndSemTargetResult(
+            targetGrade = targetGrade,
+            effectiveCutoff = effCutoff,
+            status = status,
+            requiredScaledExternal = reqScaledExact.setScale(2, RoundingMode.HALF_UP),
+            requiredRawEndSem = reqRawExact.setScale(2, RoundingMode.HALF_UP),
+            requiredIntEndSem = reqInt,
+            requiredPercentage = reqPct,
+            maxPossibleTotal = maxPossible,
+            shortfallRaw = shortfall
         )
     }
 
     /**
-     * Final % out of 100:
-     * - 100% internal courses (totalMax >= 99.5): scored / totalMax * 100
-     * - Courses with End-Sem: Published Internal + Simulated Remaining Internal (0..60-max) + Simulated End-Sem (0..40)
+     * Evaluates a course under dual-condition pass rules (45% external floor + 50 aggregate).
+     */
+    fun evaluateCourse(
+        effectiveInternal: BigDecimal,
+        predictedRawEndSem: BigDecimal,
+        config: CourseGradingConfig
+    ): CourseEvaluationResult {
+        val gpaCredits = if (config.includeInGpa && config.credits.compareTo(BD_ZERO) > 0) {
+            config.credits
+        } else {
+            BD_ZERO
+        }
+
+        if (config.externalWeight.compareTo(BD_ZERO) <= 0 || config.rawEndSemMax.compareTo(BD_ZERO) <= 0) {
+            val finalTotal = effectiveInternal.setScale(2, RoundingMode.HALF_UP)
+            val grade = lookupGrade(finalTotal, config.normShift, config.useCeilingOnFinalTotal)
+            val creditPoints = gpaCredits.multiply(BigDecimal.valueOf(grade.points.toLong()))
+            return CourseEvaluationResult(
+                effectiveInternal = effectiveInternal.setScale(2, RoundingMode.HALF_UP),
+                scaledExternal = BD_ZERO.setScale(2, RoundingMode.HALF_UP),
+                finalTotal = finalTotal,
+                passedExternalFloor = true,
+                passedAggregateFloor = grade.points > 0,
+                grade = grade,
+                creditPoints = creditPoints,
+                gpaCredits = gpaCredits
+            )
+        }
+
+        val passFloorRaw = config.rawEndSemMax.multiply(BD_PASS_FLOOR_RATIO)
+        val passedExternal = predictedRawEndSem.compareTo(passFloorRaw) >= 0
+        val scaledExternalExact = predictedRawEndSem
+            .multiply(config.externalWeight)
+            .divide(config.rawEndSemMax, INTERMEDIATE_SCALE, RoundingMode.HALF_UP)
+        val finalTotalExact = effectiveInternal.add(scaledExternalExact)
+        val aggregateGrade = lookupGrade(finalTotalExact, config.normShift, config.useCeilingOnFinalTotal)
+        val passedAggregate = aggregateGrade.points > 0
+        val finalGrade = if (!passedExternal) SrmGrade("F", 0) else aggregateGrade
+        val creditPoints = gpaCredits.multiply(BigDecimal.valueOf(finalGrade.points.toLong()))
+
+        return CourseEvaluationResult(
+            effectiveInternal = effectiveInternal.setScale(2, RoundingMode.HALF_UP),
+            scaledExternal = scaledExternalExact.setScale(2, RoundingMode.HALF_UP),
+            finalTotal = finalTotalExact.setScale(2, RoundingMode.HALF_UP),
+            passedExternalFloor = passedExternal,
+            passedAggregateFloor = passedAggregate,
+            grade = finalGrade,
+            creditPoints = creditPoints,
+            gpaCredits = gpaCredits
+        )
+    }
+
+    fun rollupSemesterGpa(evaluations: List<CourseEvaluationResult>): SemesterGpaRollup {
+        val totalPts = evaluations.fold(BD_ZERO) { acc, e -> acc.add(e.creditPoints) }
+        val totalCr = evaluations.fold(BD_ZERO) { acc, e -> acc.add(e.gpaCredits) }
+        val sgpa = if (totalCr.compareTo(BD_ZERO) > 0) {
+            totalPts.divide(totalCr, 2, RoundingMode.HALF_UP)
+        } else {
+            BD_ZERO.setScale(2, RoundingMode.HALF_UP)
+        }
+        return SemesterGpaRollup(
+            totalCreditPoints = totalPts,
+            totalGpaCredits = totalCr,
+            sgpa = sgpa
+        )
+    }
+
+    /**
+     * Exact Approximate CGPA using unrounded current-semester credit points.
+     */
+    fun calculateApproximateCgpaFromCreditPoints(
+        prevCgpa: BigDecimal,
+        prevCredits: BigDecimal,
+        currentCreditPoints: BigDecimal,
+        currentCredits: BigDecimal
+    ): BigDecimal {
+        val totalCredits = prevCredits.add(currentCredits)
+        if (totalCredits.compareTo(BD_ZERO) <= 0) return BD_ZERO.setScale(2, RoundingMode.HALF_UP)
+        val prevPoints = prevCgpa.multiply(prevCredits)
+        return prevPoints.add(currentCreditPoints).divide(totalCredits, 2, RoundingMode.HALF_UP)
+    }
+
+    /**
+     * Exact multi-semester CGPA rollup when prior cumulative credit points are known.
+     */
+    fun calculateCgpaFromRawPoints(
+        priorCreditPoints: BigDecimal,
+        priorCredits: BigDecimal,
+        currentCreditPoints: BigDecimal,
+        currentCredits: BigDecimal
+    ): BigDecimal {
+        val totalCredits = priorCredits.add(currentCredits)
+        if (totalCredits.compareTo(BD_ZERO) <= 0) return BD_ZERO.setScale(2, RoundingMode.HALF_UP)
+        return priorCreditPoints.add(currentCreditPoints).divide(totalCredits, 2, RoundingMode.HALF_UP)
+    }
+
+    // --- SubjectMarks Helpers & App Integration ---
+
+    fun isZeroCreditCourse(subject: SubjectMarks): Boolean {
+        val code = subject.courseCode.trim().uppercase()
+        return subject.credits <= 0.0 ||
+            code.startsWith("26GNN") ||
+            code.startsWith("GNN") ||
+            subject.courseTitle.contains("universal human values", ignoreCase = true)
+    }
+
+    fun effectiveCredits(subject: SubjectMarks): Double =
+        if (isZeroCreditCourse(subject)) 0.0 else subject.credits.coerceAtLeast(0.0)
+
+    private fun isLabOnlyCourse(subject: SubjectMarks): Boolean {
+        val code = subject.courseCode.trim().uppercase()
+        val type = subject.courseType.trim().lowercase()
+        return code.endsWith("L") ||
+            ((type.contains("lab") || type.contains("practical")) && !type.contains("joint") && !code.endsWith("J"))
+    }
+
+    fun isHundredPercentInternal(subject: SubjectMarks): Boolean {
+        val code = subject.courseCode.trim().uppercase()
+        return subject.totalMax >= 99.5 ||
+            isLabOnlyCourse(subject) ||
+            code.startsWith("26GNN") ||
+            code.startsWith("GNN") ||
+            subject.courseTitle.contains("universal human values", ignoreCase = true)
+    }
+
+    fun isFinalizedCourse(subject: SubjectMarks): Boolean = subject.totalMax >= 100.0 - 1e-6
+
+    fun remainingMarks(subject: SubjectMarks): Double =
+        if (isFinalizedCourse(subject)) 0.0 else (100.0 - subject.totalMax).coerceAtLeast(0.0)
+
+    fun calculateProjectedCgpa(
+        prevCgpa: Double,
+        prevCredits: Double,
+        projectedSgpa: Double,
+        currentCredits: Double
+    ): Double {
+        val prevCrBd = bd(prevCredits.coerceAtLeast(0.0))
+        val currCrBd = bd(currentCredits.coerceAtLeast(0.0))
+        val totalCredits = prevCrBd.add(currCrBd)
+        if (totalCredits.compareTo(BD_ZERO) <= 0) {
+            return bd(projectedSgpa).setScale(2, RoundingMode.HALF_UP).toDouble()
+        }
+        val currPoints = bd(projectedSgpa).multiply(currCrBd)
+        return calculateApproximateCgpaFromCreditPoints(
+            prevCgpa = bd(prevCgpa),
+            prevCredits = prevCrBd,
+            currentCreditPoints = currPoints,
+            currentCredits = currCrBd
+        ).toDouble()
+    }
+
+    fun detectRegulation(marks: List<SubjectMarks>): SrmRegulation {
+        val has26Batch = marks.any { subject ->
+            val code = subject.courseCode.trim().uppercase()
+            val prefixNum = Regex("""^(\d{2})""").find(code)?.groupValues?.get(1)?.toIntOrNull()
+            prefixNum != null && prefixNum >= 26
+        }
+        return if (has26Batch) SrmRegulation.REG_2026 else SrmRegulation.REG_2021
+    }
+
+    private fun effectiveCourseRegulation(
+        subject: SubjectMarks,
+        fallback: SrmRegulation
+    ): SrmRegulation {
+        val code = subject.courseCode.trim().uppercase()
+        val prefixNum = Regex("""^(\d{2})""").find(code)?.groupValues?.get(1)?.toIntOrNull()
+        return when {
+            prefixNum != null && prefixNum >= 26 -> SrmRegulation.REG_2026
+            prefixNum != null && prefixNum in 18..25 -> SrmRegulation.REG_2021
+            else -> fallback
+        }
+    }
+
+    private fun isJointCourse(subject: SubjectMarks): Boolean {
+        val type = subject.courseType.trim().lowercase()
+        val code = subject.courseCode.trim().uppercase()
+        return type.contains("joint") || type.contains("theory cum") || code.endsWith("J")
+    }
+
+    fun courseGradingConfig(
+        subject: SubjectMarks,
+        regulation: SrmRegulation = SrmRegulation.REG_2026,
+        normShift: BigDecimal = BigDecimal.ZERO,
+        useCeilingOnFinalTotal: Boolean = false
+    ): CourseGradingConfig {
+        val includeInGpa = !isZeroCreditCourse(subject)
+        val credits = bd(effectiveCredits(subject))
+        if (isFinalizedCourse(subject) || isHundredPercentInternal(subject)) {
+            return CourseGradingConfig(
+                credits = credits,
+                internalWeight = BD_100,
+                externalWeight = BD_ZERO,
+                rawEndSemMax = BD_ZERO,
+                includeInGpa = includeInGpa,
+                normShift = normShift,
+                useCeilingOnFinalTotal = useCeilingOnFinalTotal
+            )
+        }
+        val effReg = effectiveCourseRegulation(subject, regulation)
+        val regInternal = when (effReg) {
+            SrmRegulation.REG_2026 -> BigDecimal("50.0")
+            SrmRegulation.REG_2021 -> if (isJointCourse(subject)) BigDecimal("50.0") else BigDecimal("60.0")
+        }
+        val wInt = bdMax(regInternal, bdMin(bd(subject.totalMax), BD_100))
+        val wExt = bdMax(BD_ZERO, BD_100.subtract(wInt))
+        val eMax = if (wExt.compareTo(BD_ZERO) > 0) BigDecimal("100.0") else BD_ZERO
+        return CourseGradingConfig(
+            credits = credits,
+            internalWeight = wInt,
+            externalWeight = wExt,
+            rawEndSemMax = eMax,
+            includeInGpa = includeInGpa,
+            normShift = normShift,
+            useCeilingOnFinalTotal = useCeilingOnFinalTotal
+        )
+    }
+
+    fun fullInternalMax(
+        subject: SubjectMarks,
+        regulation: SrmRegulation = SrmRegulation.REG_2026
+    ): Double = courseGradingConfig(subject, regulation).internalWeight.toDouble()
+
+    fun endSemMax(
+        subject: SubjectMarks,
+        regulation: SrmRegulation = SrmRegulation.REG_2026
+    ): Double = courseGradingConfig(subject, regulation).externalWeight.toDouble()
+
+    fun remainingInternalMax(
+        subject: SubjectMarks,
+        regulation: SrmRegulation = SrmRegulation.REG_2026
+    ): Double {
+        if (isFinalizedCourse(subject) || isHundredPercentInternal(subject)) return 0.0
+        return (fullInternalMax(subject, regulation) - subject.totalMax).coerceAtLeast(0.0)
+    }
+
+    fun projectedInternalTotal(
+        subject: SubjectMarks,
+        regulation: SrmRegulation = SrmRegulation.REG_2026,
+        projectionMode: InternalProjectionMode = InternalProjectionMode.CURRENT_PACE,
+        userRemainingEstimate: Double = 0.0
+    ): Double {
+        val cfg = courseGradingConfig(subject, regulation)
+        if (isFinalizedCourse(subject) || isHundredPercentInternal(subject)) {
+            return resolveEffectiveInternal(
+                publishedScored = bd(subject.totalScored),
+                publishedMax = bd(subject.totalMax),
+                internalWeight = BD_100,
+                projectionMode = projectionMode,
+                userRemainingEstimate = bd(userRemainingEstimate)
+            ).setScale(2, RoundingMode.HALF_UP).toDouble()
+        }
+        return resolveEffectiveInternal(
+            publishedScored = bd(subject.totalScored),
+            publishedMax = bd(subject.totalMax),
+            internalWeight = cfg.internalWeight,
+            projectionMode = projectionMode,
+            userRemainingEstimate = bd(userRemainingEstimate)
+        ).setScale(2, RoundingMode.HALF_UP).toDouble()
+    }
+
+    fun isInProgressInternal(
+        subject: SubjectMarks,
+        regulation: SrmRegulation = SrmRegulation.REG_2026
+    ): Boolean =
+        !isFinalizedCourse(subject) &&
+            !isHundredPercentInternal(subject) &&
+            subject.totalMax < fullInternalMax(subject, regulation) - 0.5
+
+    fun defaultCourseSimulation(
+        subject: SubjectMarks,
+        regulation: SrmRegulation = SrmRegulation.REG_2026
+    ): CourseMarkSimulation {
+        val ratio = if (subject.totalMax > 0.0) {
+            (subject.totalScored / subject.totalMax).coerceIn(0.0, 1.0)
+        } else {
+            0.0
+        }
+        val remMax = remainingInternalMax(subject, regulation)
+        val extMax = endSemMax(subject, regulation)
+        return CourseMarkSimulation(
+            remainingInternal = remMax * ratio,
+            endSem = extMax * ratio
+        )
+    }
+
+    /**
+     * Final % out of 100 using exact R2026 scaling.
      */
     fun simulatedCoursePercentage(
         subject: SubjectMarks,
-        simulation: CourseMarkSimulation? = null
+        simulation: CourseMarkSimulation? = null,
+        regulation: SrmRegulation = SrmRegulation.REG_2026
     ): Double {
-        if (isHundredPercentInternal(subject)) {
-            return marksPercentage(subject.totalScored, subject.totalMax)
+        val cfg = courseGradingConfig(subject, regulation)
+        if (cfg.externalWeight.compareTo(BD_ZERO) <= 0) {
+            return projectedInternalTotal(subject, regulation)
         }
-        val effective = simulation ?: defaultCourseSimulation(subject)
-        val rem = effective.remainingInternal.coerceIn(0.0, remainingInternalMax(subject))
-        val endSem = effective.endSem.coerceIn(0.0, 40.0)
-        return (subject.totalScored + rem + endSem).coerceIn(0.0, 100.0)
+        val effective = simulation ?: defaultCourseSimulation(subject, regulation)
+        val remMax = remainingInternalMax(subject, regulation)
+        val extMax = cfg.externalWeight.toDouble()
+        val rem = effective.remainingInternal.coerceIn(0.0, remMax)
+        val extScaled = effective.endSem.coerceIn(0.0, extMax)
+        return bd(subject.totalScored).add(bd(rem)).add(bd(extScaled))
+            .let { bdClamp(it, BD_ZERO, BD_100) }
+            .setScale(2, RoundingMode.HALF_UP)
+            .toDouble()
     }
 
     fun estimateSgpa(
         marks: List<SubjectMarks>,
         simulations: Map<String, CourseMarkSimulation> = emptyMap()
     ): Double {
-        val totalCredits = marks.sumOf { it.credits }
-        if (totalCredits <= 0.0) return 0.0
-        val weightedPoints = marks.sumOf { subject ->
-            val pct = simulatedCoursePercentage(subject, simulations[subject.courseCode])
-            val grade = percentageToGrade(pct)
-            subject.credits * grade.points.toDouble()
+        val reg = detectRegulation(marks)
+        val evaluations = marks.map { subject ->
+            val cfg = courseGradingConfig(subject, reg)
+            if (cfg.externalWeight.compareTo(BD_ZERO) <= 0) {
+                val effInt = resolveEffectiveInternal(
+                    publishedScored = bd(subject.totalScored),
+                    publishedMax = bd(subject.totalMax),
+                    internalWeight = BD_100
+                )
+                evaluateCourse(effInt, BD_ZERO, cfg)
+            } else {
+                val sim = simulations[subject.courseCode] ?: defaultCourseSimulation(subject, reg)
+                val effInt = resolveEffectiveInternal(
+                    publishedScored = bd(subject.totalScored),
+                    publishedMax = bd(subject.totalMax),
+                    internalWeight = cfg.internalWeight,
+                    projectionMode = InternalProjectionMode.USER_OVERRIDE,
+                    userRemainingEstimate = bd(sim.remainingInternal)
+                )
+                val rawEndSem = bd(sim.endSem)
+                    .multiply(cfg.rawEndSemMax)
+                    .divide(cfg.externalWeight, INTERMEDIATE_SCALE, RoundingMode.HALF_UP)
+                evaluateCourse(effInt, rawEndSem, cfg)
+            }
         }
-        return weightedPoints / totalCredits
+        return rollupSemesterGpa(evaluations).sgpa.toDouble()
+    }
+
+    fun currentPaceSgpa(marks: List<SubjectMarks>): Double {
+        val creditCourses = marks.filter { effectiveCredits(it) > 0.0 }
+        val totalCredits = creditCourses.fold(BD_ZERO) { acc, s -> acc.add(bd(effectiveCredits(s))) }
+        if (totalCredits.compareTo(BD_ZERO) <= 0) return 0.0
+        val weightedPoints = creditCourses.fold(BD_ZERO) { acc, subject ->
+            val grade = paceGrade(subject)
+            acc.add(bd(effectiveCredits(subject)).multiply(BigDecimal.valueOf(grade.points.toLong())))
+        }
+        return weightedPoints.divide(totalCredits, 2, RoundingMode.HALF_UP).toDouble()
+    }
+
+    fun projectedTrendSgpa(marks: List<SubjectMarks>): Double = estimateSgpa(marks)
+
+    fun maxAchievableSgpa(marks: List<SubjectMarks>): Double {
+        val reg = detectRegulation(marks)
+        val creditCourses = marks.filter { effectiveCredits(it) > 0.0 }
+        val totalCredits = creditCourses.fold(BD_ZERO) { acc, s -> acc.add(bd(effectiveCredits(s))) }
+        if (totalCredits.compareTo(BD_ZERO) <= 0) return 0.0
+        val weightedPoints = creditCourses.fold(BD_ZERO) { acc, subject ->
+            val grade = bestCaseGrade(subject, reg)
+            acc.add(bd(effectiveCredits(subject)).multiply(BigDecimal.valueOf(grade.points.toLong())))
+        }
+        return weightedPoints.divide(totalCredits, 2, RoundingMode.HALF_UP).toDouble()
     }
 
     fun totalPublishedScoredAndMax(marks: List<SubjectMarks>): Pair<Double, Double> {
-        val scored = marks.sumOf { it.totalScored }
-        val max = marks.sumOf { it.totalMax }
+        val scored = marks.fold(BD_ZERO) { acc, s -> acc.add(bd(s.totalScored)) }
+            .setScale(2, RoundingMode.HALF_UP).toDouble()
+        val max = marks.fold(BD_ZERO) { acc, s -> acc.add(bd(s.totalMax)) }
+            .setScale(2, RoundingMode.HALF_UP).toDouble()
         return scored to max
     }
 
@@ -189,8 +754,225 @@ object SrmCalculators {
         val srmMatch = Regex("""^\d{2}([A-Z]{2,5}\d{3,4})[A-Z]?$""").find(clean)
         return srmMatch?.groupValues?.get(1) ?: clean.take(7)
     }
-}
 
+    val SELECTABLE_GRADES: List<SrmGrade> = listOf(
+        SrmGrade("O", 10),
+        SrmGrade("A+", 9),
+        SrmGrade("A", 8),
+        SrmGrade("B+", 7),
+        SrmGrade("B", 6),
+        SrmGrade("C", 5)
+    )
+
+    fun gradeMinPercentage(letter: String): Double = gradeCutoff(letter).toDouble()
+
+    fun deduplicateMarks(marks: List<SubjectMarks>): List<SubjectMarks> {
+        val byCode = LinkedHashMap<String, SubjectMarks>()
+        marks.forEach { entry ->
+            val key = entry.courseCode.trim().uppercase().replace(Regex("\\s+"), "")
+                .ifBlank { entry.courseTitle.trim().uppercase() }
+            val existing = byCode[key]
+            if (existing == null ||
+                entry.components.size > existing.components.size ||
+                (entry.components.size == existing.components.size && entry.totalMax > existing.totalMax)
+            ) {
+                byCode[key] = entry
+            }
+        }
+        return byCode.values.toList()
+    }
+
+    fun paceGrade(subject: SubjectMarks): SrmGrade {
+        val pct = if (subject.totalMax > 0.0) marksPercentage(subject.totalScored, subject.totalMax) else 85.0
+        return percentageToGrade(pct).let { if (it.points < 5) SrmGrade("C", 5) else it }
+    }
+
+    fun bestCaseGrade(
+        subject: SubjectMarks,
+        regulation: SrmRegulation = SrmRegulation.REG_2026
+    ): SrmGrade {
+        val cfg = courseGradingConfig(subject, regulation)
+        if (cfg.externalWeight.compareTo(BD_ZERO) <= 0) {
+            val effInt = resolveEffectiveInternal(
+                publishedScored = bd(subject.totalScored),
+                publishedMax = bd(subject.totalMax),
+                internalWeight = BD_100,
+                projectionMode = InternalProjectionMode.OPTIMISTIC
+            )
+            return lookupGrade(effInt, cfg.normShift, cfg.useCeilingOnFinalTotal)
+        }
+        val optInt = resolveEffectiveInternal(
+            publishedScored = bd(subject.totalScored),
+            publishedMax = bd(subject.totalMax),
+            internalWeight = cfg.internalWeight,
+            projectionMode = InternalProjectionMode.OPTIMISTIC
+        )
+        return evaluateCourse(optInt, cfg.rawEndSemMax, cfg).grade
+    }
+
+    fun estimateSgpaFromGrades(
+        marks: List<SubjectMarks>,
+        grades: Map<String, SrmGrade>
+    ): Double {
+        val creditCourses = marks.filter { effectiveCredits(it) > 0.0 }
+        val totalCredits = creditCourses.fold(BD_ZERO) { acc, s -> acc.add(bd(effectiveCredits(s))) }
+        if (totalCredits.compareTo(BD_ZERO) <= 0) return 0.0
+        val weighted = creditCourses.fold(BD_ZERO) { acc, subject ->
+            val g = grades[subject.courseCode] ?: paceGrade(subject)
+            acc.add(bd(effectiveCredits(subject)).multiply(BigDecimal.valueOf(g.points.toLong())))
+        }
+        return weighted.divide(totalCredits, 2, RoundingMode.HALF_UP).toDouble()
+    }
+
+    data class PlannerStatusBadge(
+        val label: String,
+        val isSecured: Boolean = false,
+        val isCapped: Boolean = false,
+        val needsClimb: Boolean = false
+    )
+
+    fun plannerStatusInfo(
+        subject: SubjectMarks,
+        targetGrade: SrmGrade,
+        regulation: SrmRegulation = SrmRegulation.REG_2026
+    ): PlannerStatusBadge {
+        if (isZeroCreditCourse(subject)) {
+            return PlannerStatusBadge("0 Cr \u00B7 Excluded")
+        }
+        val cfg = courseGradingConfig(subject, regulation)
+        if (cfg.externalWeight.compareTo(BD_ZERO) <= 0) {
+            val finalizedGrade = percentageToGrade(marksPercentage(subject.totalScored, subject.totalMax))
+            val prefix = if (isFinalizedCourse(subject)) "Finalized" else "100% Int"
+            return PlannerStatusBadge("$prefix \u00B7 ${finalizedGrade.letter}", isSecured = true)
+        }
+
+        // Check theoretical ceiling (OPTIMISTIC remaining internals + 100% End-Sem)
+        val optimisticInt = resolveEffectiveInternal(
+            publishedScored = bd(subject.totalScored),
+            publishedMax = bd(subject.totalMax),
+            internalWeight = cfg.internalWeight,
+            projectionMode = InternalProjectionMode.OPTIMISTIC
+        )
+        val optimisticTarget = computeEndSemTarget(optimisticInt, targetGrade, cfg)
+        if (optimisticTarget.status == TargetStatus.IMPOSSIBLE) {
+            val best = bestCaseGrade(subject, regulation)
+            return PlannerStatusBadge("Max ${best.letter}", isCapped = true)
+        }
+
+        val paceInt = resolveEffectiveInternal(
+            publishedScored = bd(subject.totalScored),
+            publishedMax = bd(subject.totalMax),
+            internalWeight = cfg.internalWeight,
+            projectionMode = InternalProjectionMode.CURRENT_PACE
+        )
+        val paceTarget = computeEndSemTarget(paceInt, targetGrade, cfg)
+
+        return when (paceTarget.status) {
+            TargetStatus.NOT_APPLICABLE -> PlannerStatusBadge("100% Internal", isSecured = true)
+            TargetStatus.GUARANTEED_AT_PASS_FLOOR -> PlannerStatusBadge(
+                "Pass End-Sem (${paceTarget.requiredIntEndSem}/100)",
+                isSecured = true
+            )
+            TargetStatus.ACHIEVABLE -> PlannerStatusBadge(
+                "Need ${paceTarget.requiredIntEndSem}/${cfg.rawEndSemMax.toInt()} End-Sem"
+            )
+            TargetStatus.IMPOSSIBLE -> {
+                val remIntMax = remainingInternalMax(subject, regulation)
+                val combinedRemMax = (remIntMax + cfg.externalWeight.toDouble()).coerceAtLeast(1.0)
+                val threshold = gradeCutoff(targetGrade.letter).add(cfg.normShift).toDouble()
+                val combinedPct = ceil(((threshold - subject.totalScored) / combinedRemMax) * 100.0)
+                    .toInt()
+                    .coerceIn(0, 100)
+                PlannerStatusBadge("Need $combinedPct% Rem+End", needsClimb = true)
+            }
+        }
+    }
+
+    fun courseGradeInsight(
+        subject: SubjectMarks,
+        targetGrade: SrmGrade,
+        regulation: SrmRegulation = SrmRegulation.REG_2026
+    ): String {
+        val cfg = courseGradingConfig(subject, regulation)
+        if (cfg.externalWeight.compareTo(BD_ZERO) <= 0) {
+            val pct = String.format(Locale.US, "%.2f", marksPercentage(subject.totalScored, subject.totalMax))
+            val label = if (isZeroCreditCourse(subject)) "Non-credit audit" else "100% internal"
+            return "$label ($pct / 100)."
+        }
+
+        val optimisticInt = resolveEffectiveInternal(
+            publishedScored = bd(subject.totalScored),
+            publishedMax = bd(subject.totalMax),
+            internalWeight = cfg.internalWeight,
+            projectionMode = InternalProjectionMode.OPTIMISTIC
+        )
+        val optimisticTarget = computeEndSemTarget(optimisticInt, targetGrade, cfg)
+        if (optimisticTarget.status == TargetStatus.IMPOSSIBLE) {
+            val best = bestCaseGrade(subject, regulation)
+            return "Impossible for ${targetGrade.letter} (max ${optimisticTarget.maxPossibleTotal}/100 \u00B7 Best: ${best.letter})."
+        }
+
+        val paceInt = resolveEffectiveInternal(
+            publishedScored = bd(subject.totalScored),
+            publishedMax = bd(subject.totalMax),
+            internalWeight = cfg.internalWeight,
+            projectionMode = InternalProjectionMode.CURRENT_PACE
+        )
+        val paceTarget = computeEndSemTarget(paceInt, targetGrade, cfg)
+        val intLabel = "${paceInt.setScale(2, RoundingMode.HALF_UP)}/${cfg.internalWeight.toInt()}"
+        val prefix = if (isInProgressInternal(subject, regulation)) "Pace gives $intLabel internals" else "Internals $intLabel"
+
+        return when (paceTarget.status) {
+            TargetStatus.NOT_APPLICABLE -> "$prefix."
+            TargetStatus.GUARANTEED_AT_PASS_FLOOR ->
+                "$prefix \u00B7 ${targetGrade.letter} guaranteed on passing End-Sem (\u2265${paceTarget.requiredIntEndSem}/${cfg.rawEndSemMax.toInt()})."
+            TargetStatus.ACHIEVABLE ->
+                "$prefix \u00B7 ${targetGrade.letter} needs ${paceTarget.requiredRawEndSem}/${cfg.rawEndSemMax.toInt()} (${paceTarget.requiredIntEndSem} marks) in End-Sem."
+            TargetStatus.IMPOSSIBLE -> {
+                val remIntMax = remainingInternalMax(subject, regulation)
+                val combinedRemMax = (remIntMax + cfg.externalWeight.toDouble()).coerceAtLeast(1.0)
+                val threshold = gradeCutoff(targetGrade.letter).add(cfg.normShift).toDouble()
+                val combinedPct = ceil(((threshold - subject.totalScored) / combinedRemMax) * 100.0)
+                    .toInt()
+                    .coerceIn(0, 100)
+                "$prefix \u00B7 Raise remaining internals + End-Sem to $combinedPct% for ${targetGrade.letter}."
+            }
+        }
+    }
+
+    fun solveTargetGrades(
+        marks: List<SubjectMarks>,
+        targetSgpa: Double,
+        regulation: SrmRegulation = detectRegulation(marks)
+    ): Pair<Map<String, SrmGrade>, Boolean> {
+        val creditCourses = marks.filter { effectiveCredits(it) > 0.0 }
+        if (creditCourses.isEmpty()) return emptyMap<String, SrmGrade>() to true
+        val grades = LinkedHashMap<String, SrmGrade>()
+        creditCourses.forEach { subject -> grades[subject.courseCode] = paceGrade(subject) }
+        val maxGrades = creditCourses.associate { it.courseCode to bestCaseGrade(it, regulation) }
+        if (estimateSgpaFromGrades(creditCourses, grades) >= targetSgpa - 0.001) {
+            return grades to true
+        }
+        while (estimateSgpaFromGrades(creditCourses, grades) < targetSgpa - 0.001) {
+            val upgradeCandidate = creditCourses
+                .filter { subject ->
+                    val currentPts = grades[subject.courseCode]?.points ?: 0
+                    val maxPts = maxGrades[subject.courseCode]?.points ?: 10
+                    currentPts < maxPts
+                }
+                .minWithOrNull(
+                    compareBy<SubjectMarks> { grades[it.courseCode]?.points ?: 0 }
+                        .thenByDescending { effectiveCredits(it) }
+                ) ?: break
+
+            val currentPts = grades[upgradeCandidate.courseCode]?.points ?: 5
+            val nextGrade = SELECTABLE_GRADES.lastOrNull { it.points > currentPts } ?: break
+            grades[upgradeCandidate.courseCode] = nextGrade
+        }
+        val reached = estimateSgpaFromGrades(creditCourses, grades) >= targetSgpa - 0.001
+        return grades to reached
+    }
+}
 data class CourseLookupEntry(
     val courseCode: String,
     val courseTitle: String,

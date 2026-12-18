@@ -8,6 +8,7 @@ package com.srm.academia.ui.theme
 import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -24,10 +25,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
@@ -68,8 +73,70 @@ data class SrmSurfaceTokens(
     val inactivePillBg: Color,
     val textPrimary: Color,
     val textSecondary: Color,
-    val textMuted: Color
+    val textMuted: Color,
+    // Phase 2 Flat Tonal Bento & Grouped List Semantic Tokens
+    val bentoPrimaryContainer: Color = cardSurfaceElevated,
+    val bentoPrimaryBorder: Color = cardBorder,
+    val onBentoPrimary: Color = textPrimary,
+    val bentoInfoContainer: Color = cardSurfaceElevated,
+    val bentoInfoBorder: Color = cardBorder,
+    val onBentoInfo: Color = textPrimary,
+    val bentoWarmContainer: Color = cardSurfaceElevated,
+    val bentoWarmBorder: Color = cardBorder,
+    val onBentoWarm: Color = textPrimary,
+    val bentoMintContainer: Color = cardSurfaceElevated,
+    val bentoMintBorder: Color = cardBorder,
+    val onBentoMint: Color = textPrimary,
+    val groupedContainer: Color = cardSurface,
+    val groupedDivider: Color = subtleBorder,
+    val bottomScrim: Color = canvasBackground,
+    val modalSurface: Color = if (isDark) Color(0xFF141418) else Color(0xFFFFFFFF),
+    val modalBorder: Color = if (isDark) Color(0xFF2A2A32) else Color(0xFFE2E4EC),
+    val modalFieldFill: Color = if (isDark) Color(0xFF1C1C22) else Color(0xFFF3F4F8)
 )
+
+@Immutable
+data class SlateLayoutTokens(
+    val isCompactWidth: Boolean,
+    val isLargeFontScale: Boolean,
+    val allowMultiColumnBento: Boolean,
+    val screenHorizontalPadding: Dp,
+    val sectionGap: Dp,
+    val itemGap: Dp,
+    val cardPadding: Dp,
+    val bentoTilePadding: Dp,
+    val groupedRowPadding: PaddingValues,
+    val cardRadius: Dp,
+    val bentoSmallRadius: Dp,
+    val chipRadius: Dp,
+    val minTouchTarget: Dp
+)
+
+fun buildSlateLayoutTokens(screenWidthDp: Int, fontScale: Float): SlateLayoutTokens {
+    val compactWidth = screenWidthDp < 360
+    val largeFont = fontScale >= 1.25f
+    return SlateLayoutTokens(
+        isCompactWidth = compactWidth,
+        isLargeFontScale = largeFont,
+        allowMultiColumnBento = screenWidthDp >= 340 && !largeFont,
+        screenHorizontalPadding = if (compactWidth) 14.dp else 16.dp,
+        sectionGap = 10.dp,
+        itemGap = 8.dp,
+        cardPadding = if (compactWidth) 12.dp else 14.dp,
+        bentoTilePadding = if (compactWidth) 11.dp else 13.dp,
+        groupedRowPadding = PaddingValues(horizontal = if (compactWidth) 12.dp else 14.dp, vertical = 11.dp),
+        cardRadius = 18.dp,
+        bentoSmallRadius = 14.dp,
+        chipRadius = 10.dp,
+        minTouchTarget = 44.dp
+    )
+}
+
+val LocalSlateLayoutTokens = staticCompositionLocalOf {
+    buildSlateLayoutTokens(screenWidthDp = 400, fontScale = 1.0f)
+}
+
+val LocalSlateDockClearance = staticCompositionLocalOf { 88.dp }
 
 val LocalSrmTokens = staticCompositionLocalOf {
     buildSurfaceTokens(ThemePreset.ROYAL_VIOLET, isDark = true)
@@ -223,22 +290,22 @@ fun buildSurfaceTokens(
         return if (isDark) {
             SrmSurfaceTokens(
                 isDark = true,
-                canvasBackground = Color(0xFF000000),
-                canvasGlowTop = Color.White.copy(alpha = 0.11f),
-                canvasGlowMid = Color(0xFFA1A1AA).copy(alpha = 0.04f),
-                cardSurface = Color(0x99121218),
-                cardSurfaceElevated = Color(0xB81A1A22),
-                listPillSurface = Color(0x7A16161E),
-                cardBorder = Color.White.copy(alpha = 0.22f),
-                subtleBorder = Color.White.copy(alpha = 0.04f),
-                ambientGlow = Color.White.copy(alpha = 0.12f),
-                navPillBackground = Color(0xCC0D0D12),
-                navDockBorder = Color(0x26FFFFFF),
-                navInactiveTint = Color(0xFF8E8A9E),
+                canvasBackground = Color(0xFF0A0A0E),
+                canvasGlowTop = Color.Transparent,
+                canvasGlowMid = Color.Transparent,
+                cardSurface = Color(0xFF14141A),
+                cardSurfaceElevated = Color(0xFF1B1B23),
+                listPillSurface = Color(0xFF1E1E27),
+                cardBorder = Color.White.copy(alpha = 0.16f),
+                subtleBorder = Color.White.copy(alpha = 0.08f),
+                ambientGlow = Color.Transparent,
+                navPillBackground = Color(0xFF16161D),
+                navDockBorder = Color.White.copy(alpha = 0.16f),
+                navInactiveTint = Color(0xFF9E9BB0),
                 accent = Color(0xFFE4E4E7),
                 onAccent = Color(0xFF09080D),
-                heroGradientStart = Color(0xFF26262C),
-                heroGradientEnd = Color(0xFF121216),
+                heroGradientStart = Color(0xFF22222A),
+                heroGradientEnd = Color(0xFF181820),
                 heroOnGradient = heroInk.chipText,
                 heroSecondaryOnGradient = heroInk.secondaryInk,
                 heroIsDarkFill = heroInk.isDarkFill,
@@ -251,30 +318,49 @@ fun buildSurfaceTokens(
                 heroChipBorder = heroInk.chipBorder,
                 activePillBg = Color(0xFFFFFFFF),
                 activePillFg = Color(0xFF09080D),
-                inactivePillBg = Color(0x881A1A22),
+                inactivePillBg = Color(0xFF1F1F28),
                 textPrimary = Color(0xFFFFFFFF),
                 textSecondary = Color(0xFFD4D4D8),
-                textMuted = Color(0xFF8E8A9E)
+                textMuted = Color(0xFF9E9BB0),
+                // Stepped luminance + temperature separation for MONOCHROME dark mode (borderless flat blocks)
+                bentoPrimaryContainer = Color(0xFF2B2B36),
+                bentoPrimaryBorder = Color.Transparent,
+                onBentoPrimary = Color(0xFFFFFFFF),
+                bentoInfoContainer = Color(0xFF20202A),
+                bentoInfoBorder = Color.Transparent,
+                onBentoInfo = Color(0xFFE4E4E7),
+                bentoWarmContainer = Color(0xFF2E2921),
+                bentoWarmBorder = Color.Transparent,
+                onBentoWarm = Color(0xFFFDF2D0),
+                bentoMintContainer = Color(0xFF1D2923),
+                bentoMintBorder = Color.Transparent,
+                onBentoMint = Color(0xFFDFFCE9),
+                groupedContainer = Color(0xFF14141A),
+                groupedDivider = Color.White.copy(alpha = 0.08f),
+                bottomScrim = Color(0xFF08080B),
+                modalSurface = Color(0xFF15151C),
+                modalBorder = Color.White.copy(alpha = 0.10f),
+                modalFieldFill = Color(0xFF1E1E26)
             )
         } else {
             SrmSurfaceTokens(
                 isDark = false,
                 canvasBackground = SemanticColors.PearlBaseLight,
-                canvasGlowTop = Color(0xFFE2E8F0).copy(alpha = 0.16f),
-                canvasGlowMid = Color(0xFFFFFFFF).copy(alpha = 0.06f),
-                cardSurface = Color(0xB8FFFFFF),
-                cardSurfaceElevated = Color(0xE0FFFFFF),
-                listPillSurface = Color(0x99FFFFFF),
-                cardBorder = Color.Black.copy(alpha = 0.08f),
-                subtleBorder = Color.Black.copy(alpha = 0.04f),
-                ambientGlow = Color(0xFF94A3B8).copy(alpha = 0.10f),
-                navPillBackground = Color(0xCCFFFFFF),
-                navDockBorder = Color.Black.copy(alpha = 0.10f),
-                navInactiveTint = SemanticColors.TextMutedLight,
+                canvasGlowTop = Color.Transparent,
+                canvasGlowMid = Color.Transparent,
+                cardSurface = Color(0xFFFFFFFF),
+                cardSurfaceElevated = Color(0xFFF1F2F6),
+                listPillSurface = Color(0xFFECEEF3),
+                cardBorder = Color.Black.copy(alpha = 0.12f),
+                subtleBorder = Color.Black.copy(alpha = 0.07f),
+                ambientGlow = Color.Transparent,
+                navPillBackground = Color(0xFF14141A),
+                navDockBorder = Color.White.copy(alpha = 0.12f),
+                navInactiveTint = Color(0xFFA1A1AA),
                 accent = Color(0xFF18181B),
                 onAccent = Color(0xFFFFFFFF),
                 heroGradientStart = Color(0xFFFFFFFF),
-                heroGradientEnd = Color(0xFFE6E8EF),
+                heroGradientEnd = Color(0xFFE9EBEF),
                 heroOnGradient = heroInk.chipText,
                 heroSecondaryOnGradient = heroInk.secondaryInk,
                 heroIsDarkFill = heroInk.isDarkFill,
@@ -287,10 +373,28 @@ fun buildSurfaceTokens(
                 heroChipBorder = heroInk.chipBorder,
                 activePillBg = Color(0xFF18181B),
                 activePillFg = Color(0xFFFFFFFF),
-                inactivePillBg = Color(0x140F1117),
+                inactivePillBg = Color(0xFFEAECEF),
                 textPrimary = SemanticColors.TextInkLight,
                 textSecondary = SemanticColors.TextSecondaryLight,
-                textMuted = SemanticColors.TextMutedLight
+                textMuted = SemanticColors.TextMutedLight,
+                bentoPrimaryContainer = Color(0xFFDCDFE6),
+                bentoPrimaryBorder = Color.Transparent,
+                onBentoPrimary = SemanticColors.TextInkLight,
+                bentoInfoContainer = Color(0xFFE8EAEF),
+                bentoInfoBorder = Color.Transparent,
+                onBentoInfo = SemanticColors.TextInkLight,
+                bentoWarmContainer = Color(0xFFF3EFE8),
+                bentoWarmBorder = Color.Transparent,
+                onBentoWarm = Color(0xFF27180B),
+                bentoMintContainer = Color(0xFFE2ECE6),
+                bentoMintBorder = Color.Transparent,
+                onBentoMint = Color(0xFF0A2416),
+                groupedContainer = Color(0xFFFFFFFF),
+                groupedDivider = Color.Black.copy(alpha = 0.07f),
+                bottomScrim = SemanticColors.PearlBaseLight,
+                modalSurface = Color(0xFFFFFFFF),
+                modalBorder = Color.Black.copy(alpha = 0.08f),
+                modalFieldFill = Color(0xFFF3F4F8)
             )
         }
     }
@@ -332,19 +436,23 @@ fun buildSurfaceTokens(
             lerp(accentTint, Color.White, 0.35f)
         }
         val activePillFg = contrastOnColor(activePill)
+        val bentoPrimaryBg = lerp(Color(0xFF1A1828), resolvedPrimary, 0.36f)
+        val bentoInfoBg = Color(0xFF182F4D)
+        val bentoWarmBg = Color(0xFF3E2914)
+        val bentoMintBg = Color(0xFF143829)
         SrmSurfaceTokens(
             isDark = true,
-            canvasBackground = SemanticColors.OledBaseDark,
-            canvasGlowTop = resolvedPrimary.copy(alpha = 0.16f),
-            canvasGlowMid = resolvedSecondary.copy(alpha = 0.08f),
-            cardSurface = Color(0x99121218),
-            cardSurfaceElevated = Color(0xB8181822),
-            listPillSurface = Color(0x7A16161F),
-            cardBorder = Color.White.copy(alpha = 0.22f),
-            subtleBorder = Color.White.copy(alpha = 0.04f),
-            ambientGlow = resolvedPrimary.copy(alpha = 0.20f),
-            navPillBackground = Color(0xCC0D0D12),
-            navDockBorder = Color(0x26FFFFFF),
+            canvasBackground = Color(0xFF08080B),
+            canvasGlowTop = Color.Transparent,
+            canvasGlowMid = Color.Transparent,
+            cardSurface = Color(0xFF131319),
+            cardSurfaceElevated = Color(0xFF1B1B23),
+            listPillSurface = Color(0xFF1B1B24),
+            cardBorder = Color.White.copy(alpha = 0.10f),
+            subtleBorder = Color.White.copy(alpha = 0.06f),
+            ambientGlow = Color.Transparent,
+            navPillBackground = Color(0xFF171720),
+            navDockBorder = Color.Transparent,
             navInactiveTint = SemanticColors.TextLavenderMuted,
             accent = accentTint,
             onAccent = onAccent,
@@ -362,10 +470,28 @@ fun buildSurfaceTokens(
             heroChipBorder = heroInk.chipBorder,
             activePillBg = activePill,
             activePillFg = activePillFg,
-            inactivePillBg = Color(0x14FFFFFF),
+            inactivePillBg = Color(0xFF1E1E28),
             textPrimary = Color(0xFFFFFFFF),
             textSecondary = Color(0xFFD4D4D8),
-            textMuted = SemanticColors.TextLavenderMuted
+            textMuted = SemanticColors.TextLavenderMuted,
+            bentoPrimaryContainer = bentoPrimaryBg,
+            bentoPrimaryBorder = Color.Transparent,
+            onBentoPrimary = ensureMinContrastWithDarkSurface(lerp(accentTint, Color.White, 0.80f), minContrast = 7.5f),
+            bentoInfoContainer = bentoInfoBg,
+            bentoInfoBorder = Color.Transparent,
+            onBentoInfo = Color(0xFFE0EEFF),
+            bentoWarmContainer = bentoWarmBg,
+            bentoWarmBorder = Color.Transparent,
+            onBentoWarm = Color(0xFFFFECC8),
+            bentoMintContainer = bentoMintBg,
+            bentoMintBorder = Color.Transparent,
+            onBentoMint = Color(0xFFD9FCE8),
+            groupedContainer = Color(0xFF131319),
+            groupedDivider = Color.White.copy(alpha = 0.07f),
+            bottomScrim = Color(0xFF08080B),
+            modalSurface = Color(0xFF14141B),
+            modalBorder = Color.White.copy(alpha = 0.10f),
+            modalFieldFill = Color(0xFF1D1D26)
         )
     } else {
         val lightAccent = ensureMinContrastWithLightSurface(
@@ -373,20 +499,24 @@ fun buildSurfaceTokens(
             minContrast = 4.6f
         )
         val onAccent = contrastOnColor(lightAccent)
+        val bentoPrimaryBg = lerp(Color(0xFFFFFFFF), resolvedPrimary, 0.24f)
+        val bentoInfoBg = Color(0xFFD9E7FE)
+        val bentoWarmBg = Color(0xFFFCE2BA)
+        val bentoMintBg = Color(0xFFD4F3E1)
         SrmSurfaceTokens(
             isDark = false,
             canvasBackground = SemanticColors.PearlBaseLight,
-            canvasGlowTop = resolvedPrimary.copy(alpha = 0.14f),
-            canvasGlowMid = resolvedPrimary.copy(alpha = 0.05f),
-            cardSurface = Color(0xB8FFFFFF),
-            cardSurfaceElevated = Color(0xE0FFFFFF),
-            listPillSurface = Color(0x99FFFFFF),
+            canvasGlowTop = Color.Transparent,
+            canvasGlowMid = Color.Transparent,
+            cardSurface = Color(0xFFFFFFFF),
+            cardSurfaceElevated = Color(0xFFF2F3F8),
+            listPillSurface = Color(0xFFEDF0F7),
             cardBorder = Color.Black.copy(alpha = 0.08f),
-            subtleBorder = Color.Black.copy(alpha = 0.04f),
-            ambientGlow = resolvedPrimary.copy(alpha = 0.12f),
-            navPillBackground = Color(0xCCFFFFFF),
-            navDockBorder = Color.Black.copy(alpha = 0.10f),
-            navInactiveTint = SemanticColors.TextMutedLight,
+            subtleBorder = Color.Black.copy(alpha = 0.05f),
+            ambientGlow = Color.Transparent,
+            navPillBackground = Color(0xFF121217),
+            navDockBorder = Color.Transparent,
+            navInactiveTint = Color(0xFFA1A1AA),
             accent = lightAccent,
             onAccent = onAccent,
             heroGradientStart = heroStart,
@@ -403,10 +533,28 @@ fun buildSurfaceTokens(
             heroChipBorder = heroInk.chipBorder,
             activePillBg = lightAccent,
             activePillFg = onAccent,
-            inactivePillBg = Color(0x120F1117),
+            inactivePillBg = Color(0xFFEAECEF),
             textPrimary = SemanticColors.TextInkLight,
             textSecondary = SemanticColors.TextSecondaryLight,
-            textMuted = SemanticColors.TextMutedLight
+            textMuted = SemanticColors.TextMutedLight,
+            bentoPrimaryContainer = bentoPrimaryBg,
+            bentoPrimaryBorder = Color.Transparent,
+            onBentoPrimary = ensureMinContrastWithLightSurface(lerp(lightAccent, Color(0xFF09090D), 0.42f), minContrast = 7.0f),
+            bentoInfoContainer = bentoInfoBg,
+            bentoInfoBorder = Color.Transparent,
+            onBentoInfo = Color(0xFF0F2646),
+            bentoWarmContainer = bentoWarmBg,
+            bentoWarmBorder = Color.Transparent,
+            onBentoWarm = Color(0xFF3E1D04),
+            bentoMintContainer = bentoMintBg,
+            bentoMintBorder = Color.Transparent,
+            onBentoMint = Color(0xFF092E19),
+            groupedContainer = Color(0xFFFFFFFF),
+            groupedDivider = Color.Black.copy(alpha = 0.06f),
+            bottomScrim = SemanticColors.PearlBaseLight,
+            modalSurface = Color(0xFFFFFFFF),
+            modalBorder = Color.Black.copy(alpha = 0.08f),
+            modalFieldFill = Color(0xFFF3F4F8)
         )
     }
 }
@@ -581,7 +729,17 @@ fun SrmAcademiaTheme(
         }
     }
 
-    CompositionLocalProvider(LocalSrmTokens provides tokens) {
+    val config = LocalConfiguration.current
+    val density = LocalDensity.current
+    val layoutTokens = buildSlateLayoutTokens(
+        screenWidthDp = config.screenWidthDp,
+        fontScale = density.fontScale
+    )
+
+    CompositionLocalProvider(
+        LocalSrmTokens provides tokens,
+        LocalSlateLayoutTokens provides layoutTokens
+    ) {
         MaterialTheme(
             colorScheme = finalScheme,
             typography = SrmTypography,

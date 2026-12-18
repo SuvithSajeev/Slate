@@ -31,7 +31,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +59,8 @@ import com.srm.academia.ui.components.SlateScreenHeader
 import com.srm.academia.ui.components.SlateTopBarActions
 import com.srm.academia.ui.components.StatusPill
 import com.srm.academia.ui.haptics.SlateHaptics
+import com.srm.academia.ui.theme.KospixCurrencyText
+import com.srm.academia.ui.theme.KospixDisplayFontFamily
 import com.srm.academia.ui.theme.LocalSrmTokens
 import com.srm.academia.ui.theme.ThemePreset
 import com.srm.academia.ui.viewmodel.MoneyFormatters
@@ -110,10 +112,18 @@ fun MoneyLedgerScreen(
         filteredExpenses.groupBy { MoneyFormatters.formatDayGroupHeader(it.timestamp, today) }
     }
 
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    val dockClearance = com.srm.academia.ui.theme.LocalSlateDockClearance.current
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(
+            start = layout.screenHorizontalPadding,
+            end = layout.screenHorizontalPadding,
+            top = 8.dp,
+            bottom = dockClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(layout.sectionGap)
     ) {
         // Header
         item {
@@ -234,13 +244,19 @@ fun MoneyLedgerScreen(
                         ) {
                             Text(
                                 text = "Category Breakdown",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = KospixDisplayFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.3.sp
+                                ),
                                 color = tokens.textPrimary
                             )
-                            Text(
-                                text = MoneyFormatters.formatInr(breakdownTotal),
+                            KospixCurrencyText(
+                                amountText = MoneyFormatters.formatInr(breakdownTotal),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = tokens.accent
+                                color = tokens.accent,
+                                maxFontSp = 17f,
+                                minFontSp = 12f
                             )
                         }
 
@@ -299,134 +315,117 @@ fun MoneyLedgerScreen(
         // Chronological Grouped Ledger
         if (groupedByDate.isEmpty()) {
             item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(tokens.inactivePillBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ReceiptLong,
-                                contentDescription = null,
-                                tint = tokens.accent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "No expenses in ${MoneyFormatters.formatMonthShort(uiState.selectedYearMonth)}",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = tokens.textPrimary
-                            )
-                            Text(
-                                text = "Tap + above to log a UPI or Cash expense.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = tokens.textSecondary
-                            )
-                        }
-                    }
-                }
+                com.srm.academia.ui.components.SlateEmptyStateCard(
+                    icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                    title = "No expenses in ${MoneyFormatters.formatMonthShort(uiState.selectedYearMonth)}",
+                    subtitle = "Tap + above to log a UPI or Cash expense."
+                )
             }
         } else {
             groupedByDate.forEach { (dateLabel, dayItems) ->
-                item(key = "hdr_$dateLabel") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = dateLabel,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = tokens.textSecondary
-                        )
-                        Text(
-                            text = MoneyFormatters.formatInr(dayItems.sumOf { it.amount }),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tokens.textMuted
-                        )
-                    }
-                }
-
-                items(dayItems, key = { it.id }) { expense ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(tokens.listPillSurface)
-                            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(18.dp))
-                            .clickable { onOpenLogExpense(expense) }
-                            .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
+                item(key = "group_$dateLabel") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(tokens.inactivePillBg)
-                                .border(1.dp, tokens.subtleBorder, CircleShape),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = MoneyFormatters.categoryIcon(expense.category),
-                                contentDescription = expense.category.displayName,
-                                tint = tokens.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = expense.title,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = tokens.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = dateLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = tokens.textSecondary
                             )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                StatusPill(
-                                    text = expense.paymentMode.displayName,
-                                    tone = if (expense.paymentMode == PaymentMode.UPI) PillTone.ACCENT else PillTone.NEUTRAL
-                                )
-                                Text(
-                                    text = expense.category.displayName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = tokens.textMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = MoneyFormatters.formatInr(dayItems.sumOf { it.amount }),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = tokens.textMuted
+                            )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = MoneyFormatters.formatInr(expense.amount),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = tokens.textPrimary
-                        )
-                        IconButton(
-                            onClick = {
-                                SlateHaptics.heavy(view)
-                                onDeleteExpenseWithUndo(expense)
+                        com.srm.academia.ui.components.GroupedListContainer {
+                            dayItems.forEachIndexed { idx, expense ->
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onOpenLogExpense(expense) }
+                                            .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(tokens.inactivePillBg),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = MoneyFormatters.categoryIcon(expense.category),
+                                                contentDescription = expense.category.displayName,
+                                                tint = tokens.accent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = expense.title,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = tokens.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                StatusPill(
+                                                    text = expense.paymentMode.displayName,
+                                                    tone = if (expense.paymentMode == PaymentMode.UPI) PillTone.ACCENT else PillTone.NEUTRAL
+                                                )
+                                                Text(
+                                                    text = expense.category.displayName,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.textMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = MoneyFormatters.formatInr(expense.amount),
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = tokens.textPrimary
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                SlateHaptics.heavy(view)
+                                                onDeleteExpenseWithUndo(expense)
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Delete,
+                                                contentDescription = "Delete expense",
+                                                tint = tokens.textMuted,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    if (idx < dayItems.lastIndex) {
+                                        androidx.compose.material3.HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = tokens.groupedDivider,
+                                            modifier = Modifier.padding(start = 60.dp)
+                                        )
+                                    }
+                                }
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Delete,
-                                contentDescription = "Delete expense",
-                                tint = tokens.textMuted,
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
                     }
                 }

@@ -67,6 +67,7 @@ import com.srm.academia.ui.components.SlateScreenHeader
 import com.srm.academia.ui.components.SlateTopBarActions
 import com.srm.academia.ui.components.StatusPill
 import com.srm.academia.ui.haptics.SlateHaptics
+import com.srm.academia.ui.theme.KospixCurrencyText
 import com.srm.academia.ui.theme.LocalSrmTokens
 import com.srm.academia.ui.theme.SemanticColors
 import com.srm.academia.ui.theme.ThemePreset
@@ -128,10 +129,18 @@ fun MoneySplitsScreen(
         unsettledSplits.filter { it.direction == SplitDirection.I_OWE }.sumOf { it.amount }
     }
 
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    val dockClearance = com.srm.academia.ui.theme.LocalSlateDockClearance.current
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(
+            start = layout.screenHorizontalPadding,
+            end = layout.screenHorizontalPadding,
+            top = 8.dp,
+            bottom = dockClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(layout.sectionGap)
     ) {
         // Header
         item {
@@ -154,59 +163,61 @@ fun MoneySplitsScreen(
             }
         }
 
-        // Net Position Summary Card
+        // 2-Up Tonal KPI Strip: Owed to You | You Owe
         item {
-            GlassCard(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(16.dp),
-                hasAmbientGlow = true,
-                glowOffsetFactor = Offset(0.85f, 0.15f)
+                horizontalArrangement = Arrangement.spacedBy(layout.itemGap)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                com.srm.academia.ui.components.BentoTile(
+                    modifier = Modifier.weight(1f),
+                    containerColor = tokens.bentoMintContainer,
+                    contentColor = tokens.onBentoMint,
+                    borderColor = tokens.bentoMintBorder,
+                    cornerRadius = layout.bentoSmallRadius,
+                    contentPadding = PaddingValues(layout.bentoTilePadding)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "Owed to You",
                             style = MaterialTheme.typography.labelMedium,
-                            color = tokens.textSecondary
+                            color = tokens.onBentoMint.copy(alpha = 0.74f)
                         )
-                        Text(
-                            text = MoneyFormatters.formatInr(totalOwedToMe),
+                        KospixCurrencyText(
+                            amountText = MoneyFormatters.formatInr(totalOwedToMe),
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = if (totalOwedToMe > 0.0) {
-                                if (tokens.isDark) SemanticColors.SafeGreenText else SemanticColors.SafeGreenTextLight
-                            } else {
-                                tokens.textPrimary
-                            }
+                            maxFontSp = 20f,
+                            minFontSp = 13f,
+                            color = tokens.onBentoMint
                         )
                     }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.End
-                    ) {
+                }
+                com.srm.academia.ui.components.BentoTile(
+                    modifier = Modifier.weight(1f),
+                    containerColor = tokens.bentoWarmContainer,
+                    contentColor = tokens.onBentoWarm,
+                    borderColor = tokens.bentoWarmBorder,
+                    cornerRadius = layout.bentoSmallRadius,
+                    contentPadding = PaddingValues(layout.bentoTilePadding)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "You Owe",
                             style = MaterialTheme.typography.labelMedium,
-                            color = tokens.textSecondary
+                            color = tokens.onBentoWarm.copy(alpha = 0.74f)
                         )
-                        Text(
-                            text = MoneyFormatters.formatInr(totalIOwe),
+                        KospixCurrencyText(
+                            amountText = MoneyFormatters.formatInr(totalIOwe),
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = if (totalIOwe > 0.0) {
-                                if (tokens.isDark) SemanticColors.LowRedText else SemanticColors.LowRedTextLight
-                            } else {
-                                tokens.textPrimary
-                            }
+                            maxFontSp = 20f,
+                            minFontSp = 13f,
+                            color = tokens.onBentoWarm
                         )
                     }
                 }
@@ -215,39 +226,11 @@ fun MoneySplitsScreen(
 
         if (friendSummaries.isEmpty()) {
             item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(tokens.inactivePillBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Group,
-                                contentDescription = null,
-                                tint = tokens.accent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "All settled up",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = tokens.textPrimary
-                            )
-                            Text(
-                                text = "Tap + above to split a canteen bill or add an IOU.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = tokens.textSecondary
-                            )
-                        }
-                    }
-                }
+                com.srm.academia.ui.components.SlateEmptyStateCard(
+                    icon = Icons.Rounded.Group,
+                    title = "All settled up",
+                    subtitle = "Tap + above to split a canteen bill or add an IOU."
+                )
             }
         } else {
             items(friendSummaries, key = { it.normalizedKey }) { summary ->
@@ -337,9 +320,8 @@ fun MoneySplitsScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(10.dp))
                                             .background(tokens.listPillSurface)
-                                            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(12.dp))
                                             .clickable { onOpenAddSplit(item, null) }
                                             .padding(horizontal = 12.dp, vertical = 9.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -459,37 +441,50 @@ fun MoneySplitsScreen(
             }
 
             if (showSettledHistory) {
-                items(settledSplits, key = { "settled_${it.id}" }) { settled ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(tokens.listPillSurface)
-                            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(16.dp))
-                            .clickable { onOpenAddSplit(settled, null) }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${settled.friendName} • ${settled.description}",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = tokens.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Settled • ${MoneyFormatters.formatRelativeDate(settled.settledAt ?: settled.createdAt, today)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = tokens.textMuted
-                            )
+                item(key = "settled_group") {
+                    com.srm.academia.ui.components.GroupedListContainer {
+                        settledSplits.forEachIndexed { idx, settled ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenAddSplit(settled, null) }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${settled.friendName} • ${settled.description}",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = tokens.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Settled • ${MoneyFormatters.formatRelativeDate(settled.settledAt ?: settled.createdAt, today)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = tokens.textMuted
+                                        )
+                                    }
+                                    Text(
+                                        text = MoneyFormatters.formatInr(settled.amount),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = tokens.textMuted
+                                    )
+                                }
+                                if (idx < settledSplits.lastIndex) {
+                                    HorizontalDivider(
+                                        thickness = 1.dp,
+                                        color = tokens.groupedDivider,
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = MoneyFormatters.formatInr(settled.amount),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = tokens.textMuted
-                        )
                     }
                 }
             }

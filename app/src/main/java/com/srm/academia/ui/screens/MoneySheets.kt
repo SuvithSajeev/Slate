@@ -869,7 +869,7 @@ fun MonthlyBudgetDialog(
     }
     val parsed = draft.toDoubleOrNull()
     val view = LocalView.current
-    val fieldFill = if (tokens.isDark) OpaqueModalTokens.DarkFieldFill else OpaqueModalTokens.LightFieldFill
+    val fieldFill = tokens.modalFieldFill
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1604,6 +1604,195 @@ fun BillReminderBottomSheet(
             onConfirm = { mins ->
                 reminderMinutes = mins
                 showTimePicker = false
+            }
+        )
+    }
+}
+
+@Composable
+fun AddAllowanceDialog(
+    onDismiss: () -> Unit,
+    onSave: (
+        amount: Double,
+        dateSentMillis: Long,
+        paymentMode: PaymentMode,
+        note: String
+    ) -> Unit
+) {
+    val tokens = LocalSrmTokens.current
+    val view = LocalView.current
+    val todayMillis = remember { MoneyEngine.dateStartMillis(LocalDate.now()) }
+    var amountText by remember { mutableStateOf("") }
+    var dateSentMillis by remember { mutableStateOf(todayMillis) }
+    var paymentMode by remember { mutableStateOf(PaymentMode.UPI) }
+    var noteText by remember { mutableStateOf("") }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
+    val isValid = parsedAmount > 0.0
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        OpaqueDialogContainer(onDismiss = onDismiss) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Add Monthly Allowance",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = tokens.textPrimary
+                )
+                Text(
+                    text = "Logs allowance for the month and credits your selected wallet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary
+                )
+
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = sanitizeDecimalInput(it) },
+                    prefix = { Text("₹ ", color = tokens.accent, fontWeight = FontWeight.Bold) },
+                    label = { Text("Amount (₹)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = tokens.accent,
+                        unfocusedBorderColor = tokens.subtleBorder,
+                        focusedTextColor = tokens.textPrimary,
+                        unfocusedTextColor = tokens.textPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    text = "Date Sent",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.textSecondary
+                )
+                Surface(
+                    onClick = {
+                        SlateHaptics.tick(view)
+                        showDatePicker = true
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = tokens.inactivePillBg,
+                    border = BorderStroke(1.dp, tokens.subtleBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = MoneyFormatters.formatAllowanceDate(dateSentMillis),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = tokens.textPrimary
+                        )
+                        Text(
+                            text = "Change",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = tokens.accent
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Credit Wallet Mode",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.textSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PaymentMode.entries.forEach { pm ->
+                        val selected = paymentMode == pm
+                        Surface(
+                            onClick = {
+                                SlateHaptics.tick(view)
+                                paymentMode = pm
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(50),
+                            color = if (selected) tokens.activePillBg else tokens.inactivePillBg,
+                            border = BorderStroke(1.dp, if (selected) tokens.activePillBg else tokens.subtleBorder)
+                        ) {
+                            Text(
+                                text = pm.displayName,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (selected) tokens.activePillFg else tokens.textSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 9.dp)
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    label = { Text("Note (optional)") },
+                    placeholder = { Text("Monthly Allowance") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = tokens.accent,
+                        unfocusedBorderColor = tokens.subtleBorder,
+                        focusedTextColor = tokens.textPrimary,
+                        unfocusedTextColor = tokens.textPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = tokens.textSecondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Button(
+                        onClick = {
+                            SlateHaptics.confirm(view)
+                            onSave(
+                                parsedAmount,
+                                dateSentMillis,
+                                paymentMode,
+                                noteText.ifBlank { "Monthly Allowance" }
+                            )
+                        },
+                        enabled = isValid,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = OpaqueModalTokens.PrimaryActionPadding,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.activePillBg,
+                            contentColor = tokens.activePillFg
+                        )
+                    ) {
+                        Text("Add Allowance", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        SlateDatePickerDialog(
+            initialDateMillis = dateSentMillis,
+            onDismiss = { showDatePicker = false },
+            onConfirm = { picked ->
+                dateSentMillis = picked
+                showDatePicker = false
             }
         )
     }

@@ -41,7 +41,7 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RestorePage
@@ -99,6 +99,7 @@ import com.srm.academia.ui.components.SlateLogo
 import com.srm.academia.ui.components.StatusPill
 import com.srm.academia.ui.haptics.SlateHaptics
 import com.srm.academia.ui.theme.AppearanceMode
+import com.srm.academia.ui.theme.KospixDisplayFontFamily
 import com.srm.academia.ui.theme.LocalSrmTokens
 import com.srm.academia.ui.theme.SemanticColors
 import com.srm.academia.ui.theme.ThemePreset
@@ -122,6 +123,7 @@ fun SettingsBottomSheet(
     onToggleOngoingClassNotification: (Boolean) -> Unit,
     onToggleAttendanceUpdates: (Boolean) -> Unit = {},
     onToggleTaskMoneyDeadlines: (Boolean) -> Unit = {},
+    onToggleBackgroundKeepAlive: (Boolean) -> Unit = {},
     onNotificationPermissionGranted: () -> Unit = {},
     onSendTestClassNotification: () -> Unit,
     onSaveSemesterStartDate: (String) -> Unit,
@@ -136,6 +138,8 @@ fun SettingsBottomSheet(
     onSaveGlobalReminderCadence: (ReminderCadenceConfig) -> Unit = {},
     onOpenPermissions: () -> Unit = {},
     onSignOutAndWipe: () -> Unit = {},
+    onResetMoneyData: () -> Unit = {},
+    onResetTasksData: () -> Unit = {},
     onResetSample: () -> Unit
 ) {
     val tokens = LocalSrmTokens.current
@@ -146,6 +150,8 @@ fun SettingsBottomSheet(
     var semStartDraft by remember(uiState.semesterStartDateIso) { mutableStateOf(uiState.semesterStartDateIso) }
     var pendingTestAfterPermission by remember { mutableStateOf(false) }
     var showConfirmWipeDialog by remember { mutableStateOf(false) }
+    var showConfirmResetMoneyDialog by remember { mutableStateOf(false) }
+    var showConfirmResetTasksDialog by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -159,7 +165,8 @@ fun SettingsBottomSheet(
         pendingTestAfterPermission = false
     }
 
-    val modalSurface = if (tokens.isDark) OpaqueModalTokens.DarkSurface else OpaqueModalTokens.LightSurface
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    val modalSurface = tokens.modalSurface
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -173,23 +180,27 @@ fun SettingsBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = layout.screenHorizontalPadding)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 SlateBadgeAvatar(
                     themePreset = uiState.themePreset,
-                    size = 42.dp,
-                    logoSize = 22.dp
+                    size = 36.dp,
+                    logoSize = 19.dp
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Settings",
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontFamily = KospixDisplayFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.4.sp
+                        ),
                         color = tokens.textPrimary
                     )
                     val isGuest = uiState.snapshot.isSampleData || uiState.snapshot.attendance.isEmpty()
@@ -230,9 +241,8 @@ fun SettingsBottomSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(tokens.inactivePillBg)
-                            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(18.dp))
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -292,25 +302,9 @@ fun SettingsBottomSheet(
                         color = tokens.textSecondary
                     )
 
-                    ThemePreset.entries.forEach { preset ->
-                        val isSelected = uiState.themePreset == preset
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (isSelected) tokens.accent.copy(alpha = if (tokens.isDark) 0.14f else 0.10f)
-                                    else tokens.listPillSurface
-                                )
-                                .border(
-                                    1.dp,
-                                    if (isSelected) tokens.accent else tokens.subtleBorder,
-                                    RoundedCornerShape(14.dp)
-                                )
-                                .clickable { onSelectTheme(preset) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                    com.srm.academia.ui.components.GroupedListContainer {
+                        ThemePreset.entries.forEachIndexed { idx, preset ->
+                            val isSelected = uiState.themePreset == preset
                             val swatchBrush = when (preset) {
                                 ThemePreset.AUTO -> Brush.linearGradient(
                                     listOf(tokens.accent, tokens.heroGradientEnd)
@@ -332,39 +326,60 @@ fun SettingsBottomSheet(
                             } else {
                                 Color.White
                             }
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchBrush)
-                                    .border(
-                                        1.dp,
-                                        if (tokens.isDark) Color.White.copy(alpha = 0.30f) else Color.Black.copy(alpha = 0.16f),
-                                        CircleShape
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = checkTint,
-                                        modifier = Modifier.size(15.dp)
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (isSelected) tokens.accent.copy(alpha = if (tokens.isDark) 0.14f else 0.10f)
+                                            else Color.Transparent
+                                        )
+                                        .clickable { onSelectTheme(preset) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(swatchBrush)
+                                            .border(
+                                                1.dp,
+                                                if (tokens.isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.14f),
+                                                CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = checkTint,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = preset.displayName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = tokens.textPrimary
+                                        )
+                                        Text(
+                                            text = preset.subtitle,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = tokens.textSecondary
+                                        )
+                                    }
+                                }
+                                if (idx < ThemePreset.entries.lastIndex) {
+                                    androidx.compose.material3.HorizontalDivider(
+                                        thickness = 1.dp,
+                                        color = tokens.groupedDivider,
+                                        modifier = Modifier.padding(start = 52.dp)
                                     )
                                 }
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = preset.displayName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = tokens.textPrimary
-                                )
-                                Text(
-                                    text = preset.subtitle,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = tokens.textSecondary
-                                )
                             }
                         }
                     }
@@ -398,9 +413,8 @@ fun SettingsBottomSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(tokens.inactivePillBg)
-                            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(16.dp))
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -545,9 +559,8 @@ fun SettingsBottomSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(tokens.inactivePillBg)
-                            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(16.dp))
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -1071,6 +1084,59 @@ fun SettingsBottomSheet(
                         color = tokens.textSecondary
                     )
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Background Session Keep-Alive",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = "Pings sp.srmist.edu.in every ~15m during daytime; pauses on timeout. Android Doze / One UI / OEM battery savers may delay pings unless Slate is set to Unrestricted battery.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = uiState.backgroundKeepAliveEnabled,
+                            onCheckedChange = { enabled ->
+                                SlateHaptics.tick(view)
+                                onToggleBackgroundKeepAlive(enabled)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = tokens.onAccent,
+                                checkedTrackColor = tokens.accent,
+                                uncheckedThumbColor = tokens.textSecondary,
+                                uncheckedTrackColor = tokens.inactivePillBg
+                            )
+                        )
+                    }
+
+                    val diag = uiState.sessionDiagnostics
+                    val nowMs = System.currentTimeMillis()
+                    val sessionAgeText = if (diag.sessionIssuedAtMs <= 0L) {
+                        "—"
+                    } else {
+                        val mins = ((nowMs - diag.sessionIssuedAtMs).coerceAtLeast(0L)) / 60_000L
+                        if (mins < 60L) "${mins}m" else "${mins / 60L}h ${mins % 60L}m"
+                    }
+                    val lastPingText = if (diag.lastPingEpochMs <= 0L) {
+                        "—"
+                    } else {
+                        SimpleDateFormat("hh:mm a", Locale.US).format(Date(diag.lastPingEpochMs))
+                    }
+                    val outcomeText = diag.lastPingOutcome.ifBlank { "—" }
+                    val netText = diag.lastNetworkType.ifBlank { "—" }
+                    Text(
+                        text = "Session age: $sessionAgeText • Last ping: $lastPingText • Outcome: $outcomeText • Net: $netText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textMuted
+                    )
+
                     Button(
                         onClick = {
                             onDismiss()
@@ -1126,7 +1192,7 @@ fun SettingsBottomSheet(
                         border = BorderStroke(1.dp, SemanticColors.LowRed.copy(alpha = 0.45f)),
                         contentPadding = PaddingValues(vertical = 10.dp, horizontal = 14.dp)
                     ) {
-                        Icon(Icons.Rounded.Logout, contentDescription = null, modifier = Modifier.size(16.dp), tint = SemanticColors.LowRed)
+                        Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(16.dp), tint = SemanticColors.LowRed)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Sign Out & Wipe Portal Data",
@@ -1210,6 +1276,68 @@ fun SettingsBottomSheet(
                 }
             }
 
+            // Independent Module Data Reset Card
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 24.dp
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Module Data Reset",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = "Independently clear Money or Tasks records without affecting your Academic data.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                SlateHaptics.heavy(view)
+                                showConfirmResetMoneyDialog = true
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, SemanticColors.LowRed.copy(alpha = 0.45f)),
+                            contentPadding = PaddingValues(vertical = 10.dp, horizontal = 8.dp)
+                        ) {
+                            Text(
+                                text = "Reset Money Data",
+                                color = SemanticColors.LowRed,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                SlateHaptics.heavy(view)
+                                showConfirmResetTasksDialog = true
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, SemanticColors.LowRed.copy(alpha = 0.45f)),
+                            contentPadding = PaddingValues(vertical = 10.dp, horizontal = 8.dp)
+                        ) {
+                            Text(
+                                text = "Reset Tasks Data",
+                                color = SemanticColors.LowRed,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             SlateDisclaimerCaption(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1258,6 +1386,100 @@ fun SettingsBottomSheet(
                             )
                         ) {
                             Text("Sign Out", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showConfirmResetMoneyDialog) {
+        Dialog(
+            onDismissRequest = { showConfirmResetMoneyDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            OpaqueDialogContainer(onDismiss = { showConfirmResetMoneyDialog = false }) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Reset Money Data?",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = "Clears all expenses, friend splits, budgets, bill reminders, and wallet balances. Your Academic and Tasks data will not be affected.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { showConfirmResetMoneyDialog = false }) {
+                            Text("Cancel", color = tokens.textSecondary)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                SlateHaptics.heavy(view)
+                                showConfirmResetMoneyDialog = false
+                                onResetMoneyData()
+                            },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = OpaqueModalTokens.PrimaryActionPadding,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SemanticColors.LowRed,
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text("Reset Money")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showConfirmResetTasksDialog) {
+        Dialog(
+            onDismissRequest = { showConfirmResetTasksDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            OpaqueDialogContainer(onDismiss = { showConfirmResetTasksDialog = false }) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Reset Tasks Data?",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = "Clears all tasks, custom lists, subtasks, and task reminders. Your Academic and Money data will not be affected.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { showConfirmResetTasksDialog = false }) {
+                            Text("Cancel", color = tokens.textSecondary)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                SlateHaptics.heavy(view)
+                                showConfirmResetTasksDialog = false
+                                onResetTasksData()
+                            },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = OpaqueModalTokens.PrimaryActionPadding,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SemanticColors.LowRed,
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text("Reset Tasks")
                         }
                     }
                 }

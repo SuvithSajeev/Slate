@@ -90,6 +90,17 @@ data class HomeMoneySnapshot(
 )
 
 @Keep
+data class AllowanceEntry(
+    val id: String,
+    val amount: Double,
+    val dateSentMillis: Long,
+    val paymentMode: PaymentMode = PaymentMode.UPI,
+    val note: String = "Monthly Allowance",
+    val creditedToWallet: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Keep
 data class ExpenseItem(
     val id: String,
     val title: String,
@@ -251,6 +262,25 @@ object MoneyEngine {
         return when (mode) {
             PaymentMode.UPI -> wallets.copy(upiBalance = wallets.upiBalance + amount)
             PaymentMode.CASH -> wallets.copy(cashBalance = wallets.cashBalance + amount)
+        }
+    }
+
+    fun applyAllowanceToWallets(
+        wallets: WalletBalances,
+        entry: AllowanceEntry
+    ): WalletBalances {
+        if (!entry.creditedToWallet || entry.amount <= 0.0 || entry.amount.isNaN()) return wallets
+        return topUpWallet(wallets, entry.paymentMode, entry.amount)
+    }
+
+    fun revertAllowanceFromWallets(
+        wallets: WalletBalances,
+        entry: AllowanceEntry
+    ): WalletBalances {
+        if (!entry.creditedToWallet || entry.amount <= 0.0 || entry.amount.isNaN()) return wallets
+        return when (entry.paymentMode) {
+            PaymentMode.UPI -> wallets.copy(upiBalance = (wallets.upiBalance - entry.amount).coerceAtLeast(0.0))
+            PaymentMode.CASH -> wallets.copy(cashBalance = (wallets.cashBalance - entry.amount).coerceAtLeast(0.0))
         }
     }
 

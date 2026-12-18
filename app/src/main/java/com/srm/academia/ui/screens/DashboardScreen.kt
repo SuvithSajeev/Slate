@@ -82,8 +82,9 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -116,6 +117,8 @@ import com.srm.academia.ui.components.RollingTabularText
 import com.srm.academia.ui.components.SmoothAreaSparkline
 import com.srm.academia.ui.components.StatusPill
 import com.srm.academia.ui.components.bouncyPress
+import com.srm.academia.ui.theme.KospixCurrencyText
+import com.srm.academia.ui.theme.KospixDisplayFontFamily
 import com.srm.academia.ui.theme.LocalSrmTokens
 import com.srm.academia.ui.theme.SemanticColors
 import com.srm.academia.ui.viewmodel.AcademiaUiState
@@ -262,6 +265,9 @@ fun DashboardScreen(
         mutableStateOf(activeMessWindow.mealType)
     }
 
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    val dockClearance = com.srm.academia.ui.theme.LocalSlateDockClearance.current
+
     PullToRefreshBox(
         isRefreshing = uiState.isRefreshingPortal || uiState.syncState is SyncState.Syncing,
         onRefresh = {
@@ -273,207 +279,170 @@ fun DashboardScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 128.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(
+                start = layout.screenHorizontalPadding,
+                end = layout.screenHorizontalPadding,
+                top = 8.dp,
+                bottom = dockClearance
+            ),
+            verticalArrangement = Arrangement.spacedBy(layout.sectionGap)
         ) {
-        // Top profile & action controls
+        // Single slim top bar (Identity + [Sync, Settings], no redundant Home or duplicate Sync pills)
         item(key = "top_bar") {
-            Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable {
-                            SlateHaptics.tick(view)
-                            onOpenProfile()
-                        }
-                        .padding(vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SlateBadgeAvatar(
-                        themePreset = uiState.themePreset,
-                        size = 40.dp,
-                        logoSize = 21.dp,
-                        contentDescription = "Slate Profile"
-                    )
-
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .then(
-                                if (tokens.isDark) Modifier.background(Color(0x36000000))
-                                else Modifier
-                            )
-                            .padding(horizontal = if (tokens.isDark) 10.dp else 2.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                SlateHaptics.tick(view)
+                                onOpenProfile()
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (snapshot.isSampleData) "SRM Student" else "$greeting, $firstName",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                shadow = if (tokens.isDark) {
-                                    Shadow(
-                                        color = Color(0xB3000000),
-                                        offset = Offset(0f, 1.5f),
-                                        blurRadius = 6f
-                                    )
-                                } else null
-                            ),
-                            color = tokens.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        SlateBadgeAvatar(
+                            themePreset = uiState.themePreset,
+                            size = 34.dp,
+                            logoSize = 18.dp,
+                            contentDescription = "Slate Profile"
                         )
-                        Text(
-                            text = if (snapshot.isSampleData) {
-                                "Not Signed In"
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = if (snapshot.isSampleData) "SRM Student" else "$greeting, $firstName",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val effectiveSyncMs = maxOf(uiState.lastPortalSyncMs, snapshot.lastSyncedEpochMs)
+                            val syncAgeLabel = if (effectiveSyncMs <= 0L) {
+                                "Cached"
                             } else {
-                                snapshot.profile.registerNumber
-                            },
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Medium,
-                                shadow = if (tokens.isDark) {
-                                    Shadow(
-                                        color = Color(0x99000000),
-                                        offset = Offset(0f, 1f),
-                                        blurRadius = 4f
-                                    )
-                                } else null
-                            ),
-                            color = tokens.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                                val mins = ((System.currentTimeMillis() - effectiveSyncMs).coerceAtLeast(0L)) / 60_000L
+                                val hours = mins / 60L
+                                val days = hours / 24L
+                                when {
+                                    mins < 1L -> "Synced just now"
+                                    mins < 60L -> "Synced ${mins}m ago"
+                                    hours < 24L -> "Synced ${hours}h ago"
+                                    else -> "Synced ${days}d ago"
+                                }
+                            }
+                            Text(
+                                text = if (snapshot.isSampleData) "Not Signed In" else "${snapshot.profile.registerNumber} • $syncAgeLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tokens.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        SlateTopBarActions(
+                            primaryIcon = Icons.Rounded.Sync,
+                            primaryContentDescription = "Sync SRM",
+                            onPrimaryClick = onOpenSync,
+                            onOpenSettings = onOpenSettings,
+                            onNavigateHome = onNavigateHome,
+                            showHome = false
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SlateTopBarActions(
-                        primaryIcon = Icons.Rounded.Sync,
-                        primaryContentDescription = "Sync SRM",
-                        onPrimaryClick = onOpenSync,
-                        onOpenSettings = onOpenSettings,
-                        onNavigateHome = onNavigateHome
-                    )
-                }
-            }
-            if (uiState.isSessionExpired && !snapshot.isSampleData) {
-                Spacer(modifier = Modifier.height(6.dp))
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        StatusPill(
-                            text = "Session expired • Tap to sync",
-                            tone = PillTone.BORDERLINE,
-                            leadingDot = true,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .clip(RoundedCornerShape(50))
-                                .clickable {
-                                    SlateHaptics.tick(view)
-                                    onOpenSync()
-                                }
-                        )
+                // Contextual banner only for unauthenticated guest mode; signed-in cache stays distraction-free
+                if (snapshot.isSampleData && snapshot.attendance.isEmpty()) {
+                    com.srm.academia.ui.components.BentoTile(
+                        modifier = Modifier.fillMaxWidth(),
+                        containerColor = tokens.bentoWarmContainer,
+                        contentColor = tokens.onBentoWarm,
+                        borderColor = tokens.bentoWarmBorder,
+                        cornerRadius = layout.bentoSmallRadius,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                        onClick = {
+                            SlateHaptics.click(view)
+                            onOpenSync()
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Connect SRM Academia",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = tokens.onBentoWarm
+                                )
+                                Text(
+                                    text = "Sign in to load live Attendance, Marks & Timetable.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.onBentoWarm.copy(alpha = 0.78f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            StatusPill(text = "Sign In", tone = PillTone.ACCENT)
+                        }
                     }
                 }
             }
         }
 
-        // Bold Hero Headline + Full-Width Day Order Selector (1-5)
+        // Slim DO 1-5 Capsule Switcher right at top + single concise term label
         item(key = "hero_day_order") {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Day Order",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = tokens.textSecondary
+                    )
+                    if (activePreviewDo != null && todayStatus.dayOrder == null) {
                         Text(
-                            text = "Student\nOverview",
-                            style = MaterialTheme.typography.headlineLarge.copy(
-                                fontSize = 30.sp,
-                                lineHeight = 35.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = tokens.textPrimary
+                            text = "Previewing DO $activePreviewDo · Reset",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = tokens.accent,
+                            modifier = Modifier.clickable { onSelectDayOrder(null) }
                         )
-                        if (todayStatus.isLastWorkingDay || todayStatus.dayOrder == null) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            StatusPill(
-                                text = todayStatus.headlineLabel,
-                                tone = when {
-                                    todayStatus.isLastWorkingDay -> PillTone.ACCENT
-                                    todayStatus.isPostTermEnded -> PillTone.NEUTRAL
-                                    else -> PillTone.BORDERLINE
-                                },
-                                leadingDot = true
-                            )
-                        }
-                    }
-
-                    if (snapshot.isSampleData) {
-                        Surface(
-                            onClick = {
-                                SlateHaptics.click(view)
-                                onOpenSync()
-                            },
-                            shape = RoundedCornerShape(50),
-                            color = tokens.accent.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.45f))
-                        ) {
-                            Text(
-                                text = "Connect SRM",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = tokens.accent,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                            )
-                        }
                     } else {
-                        Surface(
-                            onClick = onOpenSync,
-                            shape = RoundedCornerShape(50),
-                            color = tokens.inactivePillBg,
-                            border = BorderStroke(1.dp, tokens.subtleBorder)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                uiState.isRefreshingPortal -> tokens.accent
-                                                uiState.isSessionExpired -> Color(0xFFFBBF24)
-                                                else -> Color(0xFF4ADE80)
-                                            }
-                                        )
-                                )
-                                Text(
-                                    text = if (uiState.isRefreshingPortal) "Syncing..." else "Sync SRM",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = tokens.textPrimary
-                                )
-                            }
-                        }
+                        StatusPill(
+                            text = todayStatus.headlineLabel,
+                            tone = when {
+                                todayStatus.isLastWorkingDay -> PillTone.ACCENT
+                                todayStatus.isPostTermEnded -> PillTone.NEUTRAL
+                                else -> PillTone.SAFE
+                            },
+                            leadingDot = true
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Full-width row of 5 Day Order pills (null when today is weekend/post-Dec 7 unless tapped to preview)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(layout.itemGap)
                 ) {
                     (1..5).forEach { dayOrder ->
                         val selected = dayOrder == activePreviewDo
@@ -481,16 +450,12 @@ fun DashboardScreen(
                             onClick = { onSelectDayOrder(dayOrder) },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(50),
-                            color = if (selected) tokens.activePillBg else tokens.inactivePillBg,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) tokens.activePillBg else tokens.subtleBorder
-                            )
+                            color = if (selected) tokens.activePillBg else tokens.inactivePillBg
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 9.dp),
+                                    .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -510,508 +475,200 @@ fun DashboardScreen(
             }
         }
 
-        // Connect SRM Academia Card when unauthenticated/empty
-        if (snapshot.isSampleData && snapshot.attendance.isEmpty()) {
-            item(key = "connect_srm_banner") {
-                GlassCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .staggeredEntrance(0, enabled = !hasShownEntrance),
-                    cornerRadius = 20.dp,
-                    contentPadding = PaddingValues(16.dp),
-                    hasAmbientGlow = true,
-                    onClick = {
-                        SlateHaptics.click(view)
-                        onOpenSync()
+        // Asymmetric 2-Column Bento Grid: Overall Attendance (Left) | Stacked Internals & Schedule/Calendar (Right)
+        item(key = "bento_summary") {
+            val totalPresent = snapshot.attendance.sumOf { it.presentHours }
+            val totalConducted = snapshot.attendance.sumOf { it.conductedHours }
+            val fillFraction by rememberAnimatedProgress(
+                targetFraction = if (snapshot.attendance.isEmpty()) 0f else (overallAtt / 100.0).toFloat().coerceIn(0.04f, 1f),
+                label = "overallAttBar"
+            )
+
+            val todayDate = LocalDate.now()
+            val nowEpochMs = System.currentTimeMillis()
+            val focusEvent = remember(todayCalendarEvents, nowEpochMs) {
+                CalendarMarkerEngine.pickFocusEventForDay(todayCalendarEvents, todayDate, nowEpochMs)
+            }
+            val liveOrNextClassLabel = remember(activePreviewDo, todaysClasses, todayStatus) {
+                if (activePreviewDo != null) {
+                    val blocks = ClassNotificationScheduler.mergeDaySlotsToBlocks(todayDate, activePreviewDo, resolvedTimetable)
+                    val liveBlock = blocks.firstOrNull { nowEpochMs in it.startEpochMs until it.endEpochMs }
+                    val nextBlock = blocks.firstOrNull { it.startEpochMs > nowEpochMs }
+                    when {
+                        liveBlock != null -> "LIVE · ${liveBlock.room}"
+                        nextBlock != null -> "Next ${nextBlock.formattedStart} · ${nextBlock.room}"
+                        blocks.isEmpty() -> "No scheduled slots"
+                        else -> "All ${blocks.size} done"
                     }
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(
-                                text = "Connect SRM Academia",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = tokens.textPrimary
-                            )
-                            Text(
-                                text = "Sign in to academia.srmist.edu.in to load live Attendance, Marks & Faculty.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = tokens.textSecondary
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        StatusPill(text = "Sign In", tone = PillTone.ACCENT)
-                    }
+                } else {
+                    todayStatus.subtitleLabel
                 }
             }
-        }
+            val schedulePillLabel = when {
+                activePreviewDo != null && todayStatus.dayOrder == null -> "Preview DO $activePreviewDo"
+                todayStatus.isLastWorkingDay -> "DO ${todayStatus.dayOrder ?: 3} · Last Day"
+                activePreviewDo != null -> "Day Order $activePreviewDo"
+                todayStatus.isPostTermEnded -> "Classes Ended"
+                else -> "No Day Order"
+            }
 
-        // Compact Overall Attendance Bar + Side-by-Side Calendar & Schedule Bento Row + Internals Strip
-        item(key = "bento_summary") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .staggeredEntrance(1, enabled = !hasShownEntrance),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                val totalPresent = snapshot.attendance.sumOf { it.presentHours }
-                val totalConducted = snapshot.attendance.sumOf { it.conductedHours }
-                val heroInkBrush = remember(tokens.heroInkGradientStart, tokens.heroInkGradientEnd) {
-                    Brush.linearGradient(
-                        colors = listOf(tokens.heroInkGradientStart, tokens.heroInkGradientEnd)
-                    )
-                }
-
-                // 1. Sleek Compact Overall Attendance Hero Bar
-                HeroGradientCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 20.dp,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            val attendanceTile: @Composable (Modifier) -> Unit = { tileMod ->
+                DashboardAttendanceBentoTile(
+                    modifier = tileMod,
+                    overallAtt = overallAtt,
+                    courseCount = snapshot.attendance.size,
+                    totalPresent = totalPresent,
+                    totalConducted = totalConducted,
+                    totalSafeBunks = totalSafeBunks,
+                    lowSubjectsCount = lowSubjectsCount,
+                    fillFraction = fillFraction,
                     onClick = { onNavigateTab(AppTab.ATTENDANCE) }
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Overall Attendance",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        brush = heroInkBrush
-                                    )
+                )
+            }
+            val internalsTile: @Composable (Modifier) -> Unit = { tileMod ->
+                DashboardInternalsBentoTile(
+                    modifier = tileMod,
+                    publishedMarksPct = publishedMarksPct,
+                    pubScored = pubScored,
+                    pubMax = pubMax,
+                    onClick = { onNavigateTab(AppTab.MARKS) }
+                )
+            }
+            val scheduleCalTile: @Composable (Modifier) -> Unit = { tileMod ->
+                DashboardScheduleCalendarBentoTile(
+                    modifier = tileMod,
+                    schedulePillLabel = schedulePillLabel,
+                    liveOrNextClassLabel = liveOrNextClassLabel,
+                    hasCalendarPermission = hasCalendarPermission,
+                    focusEvent = focusEvent,
+                    todayCalendarEventsCount = todayCalendarEvents.size,
+                    onOpenPlanner = { onNavigateTab(AppTab.PLANNER) },
+                    onCalendarClick = {
+                        if (!hasCalendarPermission) {
+                            calendarPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.READ_CALENDAR,
+                                    Manifest.permission.WRITE_CALENDAR
                                 )
-                                Text(
-                                    text = "${snapshot.attendance.size} courses • $totalPresent/$totalConducted hrs",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                RollingTabularText(
-                                    text = String.format(Locale.US, "%.1f%%", overallAtt),
-                                    style = MaterialTheme.typography.headlineMedium.copy(
-                                        fontSize = 28.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = (-0.8).sp,
-                                        brush = heroInkBrush
-                                    ),
-                                    color = tokens.heroChipText
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.NorthEast,
-                                    contentDescription = "Open Attendance",
-                                    tint = tokens.heroChipText,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-
-                        // Compact Luminance-Aware Attendance Bar (tween 650ms FastOutSlowInEasing)
-                        val fillFraction by rememberAnimatedProgress(
-                            targetFraction = if (snapshot.attendance.isEmpty()) 0f else (overallAtt / 100.0).toFloat().coerceIn(0.04f, 1f),
-                            label = "overallAttBar"
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(tokens.heroChipBg)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(fillFraction)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(50))
-                                    .background(heroInkBrush)
                             )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (lowSubjectsCount == 0) {
-                                    "+$totalSafeBunks safe margin hrs"
-                                } else {
-                                    "+$totalSafeBunks safe • $lowSubjectsCount low"
-                                },
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "75% target",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha * 0.85f)
-                            )
+                        } else {
+                            onNavigateTab(AppTab.PLANNER)
                         }
                     }
-                }
+                )
+            }
 
-                // 2. Side-by-Side Bento Row: Google Calendar (Left) + Schedule (Right)
-                val todayDate = LocalDate.now()
-                val nowEpochMs = System.currentTimeMillis()
-                val focusEvent = remember(todayCalendarEvents, nowEpochMs) {
-                    CalendarMarkerEngine.pickFocusEventForDay(todayCalendarEvents, todayDate, nowEpochMs)
-                }
-                val liveOrNextClassLabel = remember(activePreviewDo, todaysClasses, todayStatus) {
-                    if (activePreviewDo != null) {
-                        val blocks = ClassNotificationScheduler.mergeDaySlotsToBlocks(todayDate, activePreviewDo, resolvedTimetable)
-                        val liveBlock = blocks.firstOrNull { nowEpochMs in it.startEpochMs until it.endEpochMs }
-                        val nextBlock = blocks.firstOrNull { it.startEpochMs > nowEpochMs }
-                        when {
-                            liveBlock != null -> {
-                                val matchingFac = todaysClasses.firstOrNull {
-                                    it.courseCode.equals(liveBlock.courseCode, ignoreCase = true)
-                                }?.facultyName.orEmpty()
-                                buildString {
-                                    append("LIVE • ${liveBlock.room}")
-                                    if (matchingFac.isNotBlank()) append(" • $matchingFac")
-                                }
-                            }
-                            nextBlock != null -> {
-                                val matchingFac = todaysClasses.firstOrNull {
-                                    it.courseCode.equals(nextBlock.courseCode, ignoreCase = true)
-                                }?.facultyName.orEmpty()
-                                buildString {
-                                    append("Next ${nextBlock.formattedStart} • ${nextBlock.room}")
-                                    if (matchingFac.isNotBlank()) append(" • $matchingFac")
-                                }
-                            }
-                            blocks.isEmpty() -> "No scheduled slots"
-                            else -> "All ${blocks.size} classes done"
-                        }
-                    } else {
-                        todayStatus.subtitleLabel
-                    }
-                }
-
+            if (layout.allowMultiColumnBento) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(IntrinsicSize.Max)
-                        .defaultMinSize(minHeight = 116.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .staggeredEntrance(1, enabled = !hasShownEntrance),
+                    horizontalArrangement = Arrangement.spacedBy(layout.itemGap)
                 ) {
-                    // Left: Google Calendar Card
-                    GlassCard(
+                    attendanceTile(
+                        Modifier
+                            .weight(1.04f)
+                            .fillMaxHeight()
+                    )
+                    Column(
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(0.96f)
                             .fillMaxHeight(),
-                        cornerRadius = 20.dp,
-                        contentPadding = PaddingValues(14.dp),
-                        hasAmbientGlow = true,
-                        glowOffsetFactor = Offset(0.15f, 0.25f),
-                        onClick = {
-                            if (!hasCalendarPermission) {
-                                calendarPermissionLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.READ_CALENDAR,
-                                        Manifest.permission.WRITE_CALENDAR
-                                    )
-                                )
-                            } else {
-                                onNavigateTab(AppTab.PLANNER)
-                            }
-                        }
+                        verticalArrangement = Arrangement.spacedBy(layout.itemGap)
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Event,
-                                        contentDescription = null,
-                                        tint = tokens.accent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "Calendar",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = tokens.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = "Open Calendar",
-                                    tint = tokens.textSecondary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            if (!hasCalendarPermission) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(tokens.accent)
-                                    )
-                                    Text(
-                                        text = "Tap to connect",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = tokens.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Text(
-                                    text = "Sync events with Schedule",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            } else if (focusEvent != null) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (focusEvent.displayColor != 0) Color(focusEvent.displayColor)
-                                                    else tokens.accent
-                                                )
-                                        )
-                                        Text(
-                                            text = focusEvent.title,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = tokens.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Text(
-                                        text = buildString {
-                                            append(CalendarMarkerEngine.formatEventTimeRange(focusEvent))
-                                            if (todayCalendarEvents.size > 1) {
-                                                append(" • +${todayCalendarEvents.size - 1}")
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = tokens.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            } else {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(tokens.textMuted)
-                                        )
-                                        Text(
-                                            text = "No events today",
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = tokens.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Text(
-                                        text = "Tap to open Matrix",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = tokens.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Right: Schedule Card
-                    GlassCard(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                        cornerRadius = 20.dp,
-                        contentPadding = PaddingValues(14.dp),
-                        hasAmbientGlow = true,
-                        glowOffsetFactor = Offset(0.85f, 0.75f),
-                        onClick = { onNavigateTab(AppTab.PLANNER) }
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Schedule",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = tokens.textPrimary
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = "Open Planner",
-                                    tint = tokens.textSecondary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            val schedulePillLabel = when {
-                                activePreviewDo != null && todayStatus.dayOrder == null -> "Preview DO $activePreviewDo"
-                                todayStatus.isLastWorkingDay -> "DO ${todayStatus.dayOrder ?: 3} • Last Day"
-                                activePreviewDo != null -> "Day Order $activePreviewDo"
-                                todayStatus.isPostTermEnded -> "Classes Ended"
-                                else -> "No Day Order"
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(tokens.accent.copy(alpha = if (tokens.isDark) 0.20f else 0.14f))
-                                        .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(50))
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = schedulePillLabel,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp
-                                        ),
-                                        color = tokens.accent,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Text(
-                                    text = liveOrNextClassLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                        internalsTile(Modifier.fillMaxWidth())
+                        scheduleCalTile(
+                            Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
                     }
                 }
-
-                // 3. Compact Internals Sparkline Card
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 20.dp,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    hasAmbientGlow = true,
-                    glowOffsetFactor = Offset(0.85f, 0.25f),
-                    onClick = { onNavigateTab(AppTab.MARKS) }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .staggeredEntrance(1, enabled = !hasShownEntrance),
+                    verticalArrangement = Arrangement.spacedBy(layout.itemGap)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Internals",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = tokens.textSecondary
-                            )
-                            Row(
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = String.format(Locale.US, "%.1f%%", publishedMarksPct),
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 20.sp
-                                    ),
-                                    color = tokens.textPrimary
-                                )
-                                Text(
-                                    text = String.format(Locale.US, "%.0f/%.0f", pubScored, pubMax),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = tokens.textSecondary,
-                                    modifier = Modifier.padding(bottom = 2.dp)
-                                )
-                            }
-                        }
+                    attendanceTile(Modifier.fillMaxWidth())
+                    internalsTile(Modifier.fillMaxWidth())
+                    scheduleCalTile(Modifier.fillMaxWidth())
+                }
+            }
+        }
 
-                        SmoothAreaSparkline(
-                            points = sparklinePoints,
-                            modifier = Modifier
-                                .width(116.dp)
-                                .height(32.dp)
-                        )
+        // Today's Classes / Schedule directly below the bento grid above the fold
+        item(key = "todays_classes_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (activePreviewDo != null && todayStatus.dayOrder == null) {
+                        "DO $activePreviewDo Schedule"
+                    } else {
+                        "Today's Classes"
+                    },
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = KospixDisplayFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = tokens.textPrimary
+                )
+                if (activePreviewDo != null) {
+                    Text(
+                        text = "${todaysClasses.size} classes",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.textSecondary
+                    )
+                }
+            }
+        }
 
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Open Marks",
-                            tint = tokens.textSecondary,
-                            modifier = Modifier.size(18.dp)
+        if (activePreviewDo == null) {
+            item(key = "todays_classes_empty_do") {
+                com.srm.academia.ui.components.SlateEmptyStateCard(
+                    icon = Icons.Rounded.Event,
+                    title = "No classes scheduled today",
+                    subtitle = "${todayStatus.subtitleLabel} · Tap DO 1–5 above to preview any day's timetable."
+                )
+            }
+        } else if (todaysClasses.isEmpty()) {
+            item(key = "todays_classes_empty") {
+                com.srm.academia.ui.components.SlateEmptyStateCard(
+                    icon = Icons.Rounded.Event,
+                    title = "No classes on DO $activePreviewDo",
+                    subtitle = "Switch day orders above to view other slots."
+                )
+            }
+        } else {
+            item(key = "todays_classes_list") {
+                com.srm.academia.ui.components.GroupedListContainer {
+                    todaysClasses.forEachIndexed { idx, slot ->
+                        TodayClassTimelineRow(
+                            slot = slot,
+                            showDivider = idx < todaysClasses.lastIndex
                         )
                     }
                 }
             }
         }
 
-        // 4. Faculty Finder Bento Entry Card (matches Overall HeroGradientCard format)
+        // Compact Faculty Finder Quick-Action Tile (demoted from huge hero banner)
         item(key = "faculty_finder_entry") {
             val facultyCount = remember(uiState.snapshot.attendance, uiState.snapshot.marks, uiState.snapshot.timetable) {
                 com.srm.academia.domain.FacultySearchEngine.seedFromSnapshot(uiState.snapshot).size
             }
-            val heroInkBrush = remember(tokens.heroInkGradientStart, tokens.heroInkGradientEnd) {
-                Brush.linearGradient(
-                    colors = listOf(tokens.heroInkGradientStart, tokens.heroInkGradientEnd)
-                )
-            }
-            HeroGradientCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .staggeredEntrance(index = 4, enabled = !hasShownEntrance),
+            com.srm.academia.ui.components.BentoTile(
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = tokens.bentoInfoContainer,
+                contentColor = tokens.onBentoInfo,
+                borderColor = tokens.bentoInfoBorder,
+                cornerRadius = layout.bentoSmallRadius,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 onClick = {
                     SlateHaptics.tick(view)
                     onOpenFacultyFinder()
@@ -1022,156 +679,58 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Text(
-                            text = "SRM DIRECTORY",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha)
-                        )
-                        Text(
-                            text = "Faculty Finder",
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                brush = heroInkBrush
-                            )
-                        )
-                        Text(
-                            text = if (facultyCount > 0) {
-                                "$facultyCount course faculty • Live SRM directory"
-                            } else {
-                                "Search faculty emails, phone & official profiles"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.heroInkSecondary.copy(alpha = tokens.heroInkSecondaryAlpha),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(tokens.heroChipBg)
-                            .border(1.dp, tokens.heroChipBorder, RoundedCornerShape(50))
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(layout.chipRadius))
+                                .background(tokens.onBentoInfo.copy(alpha = 0.10f)),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PersonSearch,
                                 contentDescription = "Open Faculty Finder",
-                                tint = tokens.heroChipText,
-                                modifier = Modifier.size(16.dp)
+                                tint = tokens.onBentoInfo,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Faculty Finder",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = tokens.onBentoInfo,
+                                maxLines = 1
                             )
                             Text(
-                                text = "Find",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = tokens.heroChipText,
+                                text = if (facultyCount > 0) {
+                                    "$facultyCount course faculty · Directory"
+                                } else {
+                                    "Search faculty emails & phone"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.onBentoInfo.copy(alpha = 0.72f),
                                 maxLines = 1,
-                                softWrap = false
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                }
-            }
-        }
-
-        // Today's Classes Section Header
-        item(key = "todays_classes_header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (activePreviewDo != null && todayStatus.dayOrder == null) {
-                        "Previewing DO $activePreviewDo"
-                    } else {
-                        "Today's Classes"
-                    },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = tokens.textPrimary
-                )
-                if (activePreviewDo == null) {
-                    Text(
-                        text = todayStatus.headlineLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = tokens.textSecondary
-                    )
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = tokens.onBentoInfo.copy(alpha = 0.12f)
                     ) {
                         Text(
-                            text = "DO $activePreviewDo • ${todaysClasses.size} classes",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tokens.textSecondary
-                        )
-                        if (todayStatus.dayOrder == null) {
-                            Text(
-                                text = "Reset",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = tokens.accent,
-                                modifier = Modifier.clickable { onSelectDayOrder(null) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Sleek Pill Rows for Today's Classes (or "No classes scheduled today" on weekends/post-Dec 7)
-        if (activePreviewDo == null) {
-            item(key = "todays_classes_empty_do") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(tokens.listPillSurface)
-                        .border(1.dp, tokens.subtleBorder, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 16.dp, vertical = 16.dp)
-                ) {
-                    Column {
-                        Text(
-                            text = "No classes scheduled today",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = tokens.textPrimary
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = "${todayStatus.subtitleLabel} • Tap DO 1–5 above to preview any day's timetable.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = tokens.textSecondary
+                            text = "Find",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = tokens.onBentoInfo,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                         )
                     }
                 }
-            }
-        } else if (todaysClasses.isEmpty()) {
-            item(key = "todays_classes_empty") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(tokens.listPillSurface)
-                        .border(1.dp, tokens.subtleBorder, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 16.dp, vertical = 16.dp)
-                ) {
-                    Text(
-                        text = "No classes scheduled for Day Order $activePreviewDo.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.textSecondary
-                    )
-                }
-            }
-        } else {
-            items(todaysClasses, key = { it.id }) { slot ->
-                TodayClassPillRow(slot = slot)
             }
         }
 
@@ -1259,14 +818,18 @@ private fun MoneyCommandSnapshotCard(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Money & Wallets",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = KospixDisplayFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.3.sp
+                            ),
                             color = tokens.textSecondary,
                             maxLines = 1
                         )
                     }
                     Spacer(modifier = Modifier.height(3.dp))
-                    RollingTabularText(
-                        text = MoneyFormatters.formatInr(homeSnapshot.totalBalance),
+                    KospixCurrencyText(
+                        amountText = MoneyFormatters.formatInr(homeSnapshot.totalBalance),
                         style = MaterialTheme.typography.headlineMedium.copy(
                             fontSize = 24.sp,
                             fontWeight = FontWeight.Bold
@@ -1476,7 +1039,11 @@ private fun StarredTasksSnapshotCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (hasStarred) "Starred Tasks" else "Due Today & Priority",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = KospixDisplayFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.3.sp
+                        ),
                         color = tokens.textPrimary
                     )
                 }
@@ -1634,7 +1201,11 @@ private fun HostelMessMenuCard(
                     Column {
                         Text(
                             text = "Hostel Mess Menu",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = KospixDisplayFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.3.sp
+                            ),
                             color = tokens.textPrimary
                         )
                         Text(
@@ -1777,8 +1348,12 @@ private fun HostelMessMenuCard(
 }
 
 @Composable
-private fun TodayClassPillRow(slot: TimetableSlot) {
+private fun TodayClassTimelineRow(
+    slot: TimetableSlot,
+    showDivider: Boolean
+) {
     val tokens = LocalSrmTokens.current
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
     val (statusLabel, tone) = when (slot.status) {
         ClassStatus.PRESENT -> "Present" to PillTone.SAFE
         ClassStatus.UPCOMING -> "Upcoming" to PillTone.ACCENT
@@ -1794,62 +1369,321 @@ private fun TodayClassPillRow(slot: TimetableSlot) {
         !slot.courseTitle.equals("Free Period", ignoreCase = true) &&
         !slot.courseCode.equals(slot.courseTitle, ignoreCase = true)
     val subLine = buildString {
-        if (showCourseCode) append("${slot.courseCode} • ")
-        append("${slot.timeSlot} • ${slot.room}")
+        if (showCourseCode) append("${slot.courseCode} · ")
+        append("${slot.timeSlot} · ${slot.room}")
         if (slot.facultyName.isNotBlank()) {
-            append(" • ${slot.facultyName}")
+            append(" · ${slot.facultyName}")
         }
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(tokens.listPillSurface)
-            .border(1.dp, tokens.subtleBorder, RoundedCornerShape(18.dp))
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
             modifier = Modifier
-                .widthIn(min = 44.dp)
-                .height(36.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(tokens.inactivePillBg)
-                .border(1.dp, tokens.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                .padding(horizontal = 8.dp),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = hourBadge,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp
-                ),
-                color = tokens.accent,
-                maxLines = 1,
-                softWrap = false
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 42.dp)
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(layout.chipRadius))
+                    .background(tokens.inactivePillBg)
+                    .padding(horizontal = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = hourBadge,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    ),
+                    color = tokens.accent,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = slot.courseTitle,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = subLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            StatusPill(text = statusLabel, tone = tone)
+        }
+        if (showDivider) {
+            androidx.compose.material3.HorizontalDivider(
+                thickness = 1.dp,
+                color = tokens.groupedDivider,
+                modifier = Modifier.padding(start = 66.dp)
             )
         }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
+    }
+}
+
+@Composable
+private fun DashboardAttendanceBentoTile(
+    modifier: Modifier,
+    overallAtt: Double,
+    courseCount: Int,
+    totalPresent: Int,
+    totalConducted: Int,
+    totalSafeBunks: Int,
+    lowSubjectsCount: Int,
+    fillFraction: Float,
+    onClick: () -> Unit
+) {
+    val tokens = LocalSrmTokens.current
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    com.srm.academia.ui.components.BentoTile(
+        modifier = modifier,
+        containerColor = tokens.bentoPrimaryContainer,
+        contentColor = tokens.onBentoPrimary,
+        borderColor = tokens.bentoPrimaryBorder,
+        cornerRadius = layout.bentoSmallRadius,
+        contentPadding = PaddingValues(layout.bentoTilePadding),
+        onClick = onClick
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Attendance",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.onBentoPrimary.copy(alpha = 0.78f)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.NorthEast,
+                    contentDescription = "Open Attendance",
+                    tint = tokens.onBentoPrimary.copy(alpha = 0.78f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RollingTabularText(
+                    text = String.format(Locale.US, "%.1f%%", overallAtt),
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontFamily = KospixDisplayFontFamily,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = tokens.onBentoPrimary
+                )
+                Text(
+                    text = "$courseCount courses · $totalPresent/$totalConducted hrs",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = tokens.onBentoPrimary.copy(alpha = 0.75f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(tokens.onBentoPrimary.copy(alpha = 0.16f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fillFraction)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(50))
+                            .background(tokens.onBentoPrimary)
+                    )
+                }
+                Text(
+                    text = if (lowSubjectsCount == 0) {
+                        "+$totalSafeBunks safe margin hrs"
+                    } else {
+                        "+$totalSafeBunks safe · $lowSubjectsCount low"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = tokens.onBentoPrimary.copy(alpha = 0.80f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardInternalsBentoTile(
+    modifier: Modifier,
+    publishedMarksPct: Double,
+    pubScored: Double,
+    pubMax: Double,
+    onClick: () -> Unit
+) {
+    val tokens = LocalSrmTokens.current
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    com.srm.academia.ui.components.BentoTile(
+        modifier = modifier,
+        containerColor = tokens.bentoMintContainer,
+        contentColor = tokens.onBentoMint,
+        borderColor = tokens.bentoMintBorder,
+        cornerRadius = layout.bentoSmallRadius,
+        contentPadding = PaddingValues(layout.bentoTilePadding),
+        onClick = onClick
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Internals",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.onBentoMint.copy(alpha = 0.78f)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Open Marks",
+                    tint = tokens.onBentoMint.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = String.format(Locale.US, "%.1f%%", publishedMarksPct),
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontFamily = KospixDisplayFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 22.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = tokens.onBentoMint
+                )
+                Text(
+                    text = String.format(Locale.US, "%.0f/%.0f", pubScored, pubMax),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = tokens.onBentoMint.copy(alpha = 0.75f),
+                    modifier = Modifier.padding(bottom = 2.dp),
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardScheduleCalendarBentoTile(
+    modifier: Modifier,
+    schedulePillLabel: String,
+    liveOrNextClassLabel: String,
+    hasCalendarPermission: Boolean,
+    focusEvent: SyncedCalendarEvent?,
+    todayCalendarEventsCount: Int,
+    onOpenPlanner: () -> Unit,
+    onCalendarClick: () -> Unit
+) {
+    val tokens = LocalSrmTokens.current
+    val layout = com.srm.academia.ui.theme.LocalSlateLayoutTokens.current
+    com.srm.academia.ui.components.BentoTile(
+        modifier = modifier,
+        containerColor = tokens.bentoWarmContainer,
+        contentColor = tokens.onBentoWarm,
+        borderColor = tokens.bentoWarmBorder,
+        cornerRadius = layout.bentoSmallRadius,
+        contentPadding = PaddingValues(layout.bentoTilePadding),
+        onClick = onOpenPlanner
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = schedulePillLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = tokens.onBentoWarm,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Open Planner",
+                    tint = tokens.onBentoWarm.copy(alpha = 0.72f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
             Text(
-                text = slot.courseTitle,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = tokens.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subLine,
-                style = MaterialTheme.typography.labelMedium,
-                color = tokens.textSecondary,
+                text = liveOrNextClassLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.onBentoWarm.copy(alpha = 0.78f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(layout.chipRadius))
+                    .background(tokens.onBentoWarm.copy(alpha = 0.08f))
+                    .clickable(onClick = onCalendarClick)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Event,
+                    contentDescription = null,
+                    tint = tokens.onBentoWarm,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = when {
+                        !hasCalendarPermission -> "Connect Calendar"
+                        focusEvent != null -> buildString {
+                            append(focusEvent.title)
+                            if (todayCalendarEventsCount > 1) append(" +${todayCalendarEventsCount - 1}")
+                        }
+                        else -> "No events today"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = tokens.onBentoWarm,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        StatusPill(text = statusLabel, tone = tone)
     }
 }
