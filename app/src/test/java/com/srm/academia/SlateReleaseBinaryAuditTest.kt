@@ -20,8 +20,8 @@ class SlateReleaseBinaryAuditTest {
         val gradleKts = File(root, "app/build.gradle.kts").readText()
         assertTrue(gradleKts.contains("""applicationId = "com.suvith.slate""""))
         assertTrue(gradleKts.contains("""namespace = "com.srm.academia""""))
-        assertTrue(gradleKts.contains("versionCode = 1"))
-        assertTrue(gradleKts.contains("""versionName = "1.0""""))
+        assertTrue(gradleKts.contains("versionCode = 2"))
+        assertTrue(gradleKts.contains("""versionName = "1.1""""))
         assertTrue(gradleKts.contains("""archivesName.set("Slate-v${'$'}{android.defaultConfig.versionName}")"""))
         assertTrue(gradleKts.contains("isMinifyEnabled = true"))
         assertTrue(gradleKts.contains("isShrinkResources = true"))
@@ -43,7 +43,7 @@ class SlateReleaseBinaryAuditTest {
     @Test
     fun builtReleaseApkAndMappingAuditWhenPresent() {
         val root = projectRoot()
-        val releaseApk = File(root, "app/build/outputs/apk/release/Slate-v1.0-release.apk")
+        val releaseApk = File(root, "app/build/outputs/apk/release/Slate-v1.1-release.apk")
         val mappingFile = File(root, "app/build/outputs/mapping/release/mapping.txt")
         if (!releaseApk.exists()) {
             // Release artifact is built right after debug unit tests & lintRelease pass in Block 11

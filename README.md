@@ -14,7 +14,7 @@ Most student trackers, task managers, and expense apps split your life across ha
 * **On-Device & Offline-First:** Built to work seamlessly even with spotty campus Wi-Fi or mobile data. Core schedules, tasks, ledgers, and caches stay right on your device for instant load times.
 * **Privacy by Design:** Your academic data, credentials, task history, and expense records aren't sent to external analytics or ad networks—everything remains local under your control, with portable slate_backup.json export and restore whenever you switch devices or reinstall.
 * **All-in-One Student Workflow:** Replaces juggling separate attendance calculators, messy spreadsheets, split-bill apps, and reminder apps with one cohesive Kotlin + Jetpack Compose experience tailored to daily campus life.
-* **Source Availability:** Source code is currently maintained in a private repository (All Rights Reserved under LICENSE) while v1.0 is actively refined and shipped.
+* **Source Availability:** Source code is maintained under `LICENSE` (All Rights Reserved) while v1.1 is actively refined and shipped.
 
 ---
 
